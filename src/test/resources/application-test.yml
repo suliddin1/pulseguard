@@ -49,4 +49,9 @@ pulseguard:
     consecutive-breaches-threshold: 2
     consecutive-successes-threshold: 2
     escalation-consecutive-breaches-threshold: 3
+  security:
+    api-key:
+      enabled: false
+  retention:
+    enabled: false
 

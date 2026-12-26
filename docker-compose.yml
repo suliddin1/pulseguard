@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   pulseguard-postgres:
     image: postgres:16-alpine
@@ -18,6 +16,42 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    networks:
+      - pulseguard-network
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: pulseguard-app
+    profiles:
+      - full
+    restart: unless-stopped
+    depends_on:
+      pulseguard-postgres:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: 8080
+      DB_HOST: pulseguard-postgres
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-pulseguard}
+      DB_USER: ${DB_USER:-pulseguard_user}
+      DB_PASSWORD: ${DB_PASSWORD:-pulseguard_secret_change_in_production}
+      PULSEGUARD_SECURITY_API_KEY_ENABLED: ${PULSEGUARD_SECURITY_API_KEY_ENABLED:-false}
+      PULSEGUARD_SECURITY_API_KEY: ${PULSEGUARD_SECURITY_API_KEY:-}
+      PULSEGUARD_SECURITY_HEADERS_ENABLED: ${PULSEGUARD_SECURITY_HEADERS_ENABLED:-true}
+      PULSEGUARD_SECURITY_CORS_ALLOWED_ORIGINS: ${PULSEGUARD_SECURITY_CORS_ALLOWED_ORIGINS:-}
+      PULSEGUARD_HEALTHCHECK_BLOCK_PRIVATE_NETWORKS: ${PULSEGUARD_HEALTHCHECK_BLOCK_PRIVATE_NETWORKS:-false}
+      PULSEGUARD_REALTIME_MAX_SUBSCRIBERS: ${PULSEGUARD_REALTIME_MAX_SUBSCRIBERS:-100}
+      PULSEGUARD_RETENTION_ENABLED: ${PULSEGUARD_RETENTION_ENABLED:-true}
+    ports:
+      - "127.0.0.1:${SERVER_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null -T 3 http://127.0.0.1:8080/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks:
       - pulseguard-network
 
