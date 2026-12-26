@@ -9,11 +9,16 @@ import com.pulseguard.incident.model.Incident;
 import com.pulseguard.incident.model.IncidentStatus;
 import com.pulseguard.incident.model.IncidentType;
 import com.pulseguard.incident.repository.IncidentRepository;
+import com.pulseguard.realtime.event.IncidentChangedEvent;
+import com.pulseguard.realtime.event.IncidentEventAction;
+import com.pulseguard.realtime.event.RealtimeEventSupport;
 import com.pulseguard.service.model.MonitoredService;
 import com.pulseguard.notification.service.NotificationEnqueueException;
 import com.pulseguard.notification.service.NotificationEnqueuer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,6 +40,7 @@ public class IncidentDetectionServiceImpl implements IncidentDetectionService {
     private final IncidentMetrics incidentMetrics;
     private final NotificationEnqueuer notificationEnqueuer;
     private final AnomalyDetectionService anomalyDetectionService;
+    private final ApplicationEventPublisher eventPublisher;
 
     public IncidentDetectionServiceImpl(
             IncidentRepository incidentRepository,
@@ -43,17 +49,29 @@ public class IncidentDetectionServiceImpl implements IncidentDetectionService {
             IncidentMetrics incidentMetrics,
             NotificationEnqueuer notificationEnqueuer
     ) {
-        this(incidentRepository, healthCheckRepository, incidentProperties, incidentMetrics, notificationEnqueuer, null);
+        this(incidentRepository, healthCheckRepository, incidentProperties, incidentMetrics, notificationEnqueuer, null, null);
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public IncidentDetectionServiceImpl(
             IncidentRepository incidentRepository,
             HealthCheckRepository healthCheckRepository,
             IncidentProperties incidentProperties,
             IncidentMetrics incidentMetrics,
             NotificationEnqueuer notificationEnqueuer,
-            @org.springframework.beans.factory.annotation.Autowired(required = false) AnomalyDetectionService anomalyDetectionService
+            AnomalyDetectionService anomalyDetectionService
+    ) {
+        this(incidentRepository, healthCheckRepository, incidentProperties, incidentMetrics, notificationEnqueuer, anomalyDetectionService, null);
+    }
+
+    @Autowired
+    public IncidentDetectionServiceImpl(
+            IncidentRepository incidentRepository,
+            HealthCheckRepository healthCheckRepository,
+            IncidentProperties incidentProperties,
+            IncidentMetrics incidentMetrics,
+            NotificationEnqueuer notificationEnqueuer,
+            @Autowired(required = false) AnomalyDetectionService anomalyDetectionService,
+            @Autowired(required = false) ApplicationEventPublisher eventPublisher
     ) {
         this.incidentRepository = incidentRepository;
         this.healthCheckRepository = healthCheckRepository;
@@ -61,6 +79,7 @@ public class IncidentDetectionServiceImpl implements IncidentDetectionService {
         this.incidentMetrics = incidentMetrics;
         this.notificationEnqueuer = notificationEnqueuer;
         this.anomalyDetectionService = anomalyDetectionService;
+        this.eventPublisher = eventPublisher;
     }
 
     @Override
@@ -141,9 +160,14 @@ public class IncidentDetectionServiceImpl implements IncidentDetectionService {
         if (openIncidentOpt.isPresent()) {
             Incident openIncident = openIncidentOpt.get();
             openIncident.recordOccurrence(healthCheck.getCheckedAt(), healthCheck.getErrorMessage());
-            incidentRepository.save(openIncident);
+            Incident saved = incidentRepository.save(openIncident);
+            Incident effective = saved != null ? saved : openIncident;
             notificationEnqueuer.incidentOccurrence(openIncident);
             incidentMetrics.recordOccurrence();
+            RealtimeEventSupport.publishAfterCommit(
+                    eventPublisher,
+                    IncidentChangedEvent.from(IncidentEventAction.OCCURRENCE, effective, service, healthCheck.getCheckedAt())
+            );
             log.info("Recorded incident occurrence for service '{}' (Incident ID: {}). Count: {}",
                     service.getName(), openIncident.getId(), openIncident.getOccurrenceCount());
         } else if (consecutiveFailures >= threshold) {
@@ -169,10 +193,15 @@ public class IncidentDetectionServiceImpl implements IncidentDetectionService {
 
             try {
                 Incident saved = incidentRepository.save(newIncident);
+                Incident effective = saved != null ? saved : newIncident;
                 notificationEnqueuer.incidentOpened(saved);
                 incidentMetrics.recordCreated();
+                RealtimeEventSupport.publishAfterCommit(
+                        eventPublisher,
+                        IncidentChangedEvent.from(IncidentEventAction.OPENED, effective, service, healthCheck.getCheckedAt())
+                );
                 log.warn("Created new incident for service '{}' (Incident ID: {}): severity={}, summary='{}'",
-                        service.getName(), saved.getId(), saved.getSeverity(), saved.getSummary());
+                        service.getName(), effective.getId(), effective.getSeverity(), effective.getSummary());
             } catch (DataIntegrityViolationException ex) {
                 log.warn("Concurrent incident creation caught by unique constraint for service '{}', falling back to occurrence update",
                         service.getName());
@@ -216,9 +245,14 @@ public class IncidentDetectionServiceImpl implements IncidentDetectionService {
             );
 
             openIncident.resolve(healthCheck.getCheckedAt(), resolutionDetails);
-            incidentRepository.save(openIncident);
+            Incident saved = incidentRepository.save(openIncident);
+            Incident effective = saved != null ? saved : openIncident;
             notificationEnqueuer.incidentResolved(openIncident);
             incidentMetrics.recordResolved();
+            RealtimeEventSupport.publishAfterCommit(
+                    eventPublisher,
+                    IncidentChangedEvent.from(IncidentEventAction.RESOLVED, effective, service, healthCheck.getCheckedAt())
+            );
 
             log.info("Resolved incident for service '{}' (Incident ID: {}). Resolved at: {}",
                     service.getName(), openIncident.getId(), openIncident.getResolvedAt());

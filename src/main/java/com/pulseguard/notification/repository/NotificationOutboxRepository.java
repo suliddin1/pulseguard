@@ -158,4 +158,29 @@ public interface NotificationOutboxRepository
             @Param("pending") OutboxStatus pending,
             @Param("processing") OutboxStatus processing
     );
+
+    /** Atomically replays a DEAD outbox entry by resetting it back to PENDING for immediate dispatch. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update NotificationOutbox o
+               set o.status = :pending,
+                   o.attemptCount = 0,
+                   o.nextAttemptAt = :now,
+                   o.leaseToken = null,
+                   o.leaseExpiresAt = null,
+                   o.lastError = null,
+                   o.updatedAt = :now
+             where o.id = :id and o.status = :dead
+            """)
+    int resetDeadToPending(
+            @Param("id") UUID id,
+            @Param("now") Instant now,
+            @Param("pending") OutboxStatus pending,
+            @Param("dead") OutboxStatus dead
+    );
+
+    /** Clears prior attempt history for an outbox entry whose attempt counter was reset to 0 on replay. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("delete from NotificationAttempt a where a.outboxId = :outboxId")
+    int deleteAttemptsByOutboxId(@Param("outboxId") UUID outboxId);
 }

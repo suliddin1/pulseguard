@@ -14,9 +14,14 @@ import com.pulseguard.incident.stats.RollingStatisticsCalculator;
 import com.pulseguard.incident.stats.WindowStatistics;
 import com.pulseguard.notification.service.NotificationEnqueueException;
 import com.pulseguard.notification.service.NotificationEnqueuer;
+import com.pulseguard.realtime.event.IncidentChangedEvent;
+import com.pulseguard.realtime.event.IncidentEventAction;
+import com.pulseguard.realtime.event.RealtimeEventSupport;
 import com.pulseguard.service.model.MonitoredService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -43,6 +48,7 @@ public class AnomalyDetectionServiceImpl implements AnomalyDetectionService {
     private final AnomalyProperties anomalyProperties;
     private final AnomalyMetrics anomalyMetrics;
     private final IncidentMetrics incidentMetrics;
+    private final ApplicationEventPublisher eventPublisher;
 
     private final ConcurrentHashMap<UUID, StreakTracker> serviceStreaks = new ConcurrentHashMap<>();
 
@@ -54,12 +60,34 @@ public class AnomalyDetectionServiceImpl implements AnomalyDetectionService {
             AnomalyMetrics anomalyMetrics,
             IncidentMetrics incidentMetrics
     ) {
+        this(
+                healthCheckRepository,
+                incidentRepository,
+                notificationEnqueuer,
+                anomalyProperties,
+                anomalyMetrics,
+                incidentMetrics,
+                null
+        );
+    }
+
+    @Autowired
+    public AnomalyDetectionServiceImpl(
+            HealthCheckRepository healthCheckRepository,
+            IncidentRepository incidentRepository,
+            NotificationEnqueuer notificationEnqueuer,
+            AnomalyProperties anomalyProperties,
+            AnomalyMetrics anomalyMetrics,
+            IncidentMetrics incidentMetrics,
+            @Autowired(required = false) ApplicationEventPublisher eventPublisher
+    ) {
         this.healthCheckRepository = healthCheckRepository;
         this.incidentRepository = incidentRepository;
         this.notificationEnqueuer = notificationEnqueuer;
         this.anomalyProperties = anomalyProperties;
         this.anomalyMetrics = anomalyMetrics;
         this.incidentMetrics = incidentMetrics;
+        this.eventPublisher = eventPublisher;
     }
 
     @Override
@@ -193,16 +221,26 @@ public class AnomalyDetectionServiceImpl implements AnomalyDetectionService {
                             p95, incident.getOccurrenceCount()
                     );
                     incident.escalate(IncidentSeverity.CRITICAL, latestCheck.getCheckedAt(), escalationDetails);
-                    incidentRepository.save(incident);
+                    Incident saved = incidentRepository.save(incident);
+                    Incident effective = saved != null ? saved : incident;
                     notificationEnqueuer.incidentEscalated(incident);
                     incidentMetrics.recordOccurrence();
                     anomalyMetrics.recordEscalation(IncidentType.HIGH_LATENCY);
+                    RealtimeEventSupport.publishAfterCommit(
+                            eventPublisher,
+                            IncidentChangedEvent.from(IncidentEventAction.ESCALATED, effective, service, latestCheck.getCheckedAt())
+                    );
                     log.warn("Escalated HIGH_LATENCY incident {} to CRITICAL for service '{}'",
                             incident.getId(), service.getName());
                 } else {
-                    incidentRepository.save(incident);
+                    Incident saved = incidentRepository.save(incident);
+                    Incident effective = saved != null ? saved : incident;
                     notificationEnqueuer.incidentOccurrence(incident);
                     incidentMetrics.recordOccurrence();
+                    RealtimeEventSupport.publishAfterCommit(
+                            eventPublisher,
+                            IncidentChangedEvent.from(IncidentEventAction.OCCURRENCE, effective, service, latestCheck.getCheckedAt())
+                    );
                 }
                 if (service.getStatus() == com.pulseguard.service.model.ServiceStatus.HEALTHY) {
                     service.updateStatus(com.pulseguard.service.model.ServiceStatus.DEGRADED);
@@ -223,14 +261,19 @@ public class AnomalyDetectionServiceImpl implements AnomalyDetectionService {
 
                 try {
                     Incident saved = incidentRepository.save(incident);
+                    Incident effective = saved != null ? saved : incident;
                     notificationEnqueuer.incidentOpened(saved);
                     incidentMetrics.recordCreated();
                     tracker.latencyBreaches.set(0);
                     if (service.getStatus() == com.pulseguard.service.model.ServiceStatus.HEALTHY) {
                         service.updateStatus(com.pulseguard.service.model.ServiceStatus.DEGRADED);
                     }
+                    RealtimeEventSupport.publishAfterCommit(
+                            eventPublisher,
+                            IncidentChangedEvent.from(IncidentEventAction.OPENED, effective, service, latestCheck.getCheckedAt())
+                    );
                     log.warn("Created HIGH_LATENCY incident for service '{}': severity={}, p95=%.1fms",
-                            service.getName(), saved.getSeverity(), p95);
+                            service.getName(), effective.getSeverity(), p95);
                 } catch (DataIntegrityViolationException ex) {
                     log.warn("Concurrent HIGH_LATENCY incident caught by unique constraint for service '{}'", service.getName());
                 }
@@ -246,13 +289,18 @@ public class AnomalyDetectionServiceImpl implements AnomalyDetectionService {
                             recoveries, p95
                     );
                     incident.resolve(latestCheck.getCheckedAt(), resolution);
-                    incidentRepository.save(incident);
+                    Incident saved = incidentRepository.save(incident);
+                    Incident effective = saved != null ? saved : incident;
                     notificationEnqueuer.incidentResolved(incident);
                     incidentMetrics.recordResolved();
                     tracker.latencyRecoveries.set(0);
                     if (service.getStatus() == com.pulseguard.service.model.ServiceStatus.DEGRADED) {
                         service.updateStatus(com.pulseguard.service.model.ServiceStatus.HEALTHY);
                     }
+                    RealtimeEventSupport.publishAfterCommit(
+                            eventPublisher,
+                            IncidentChangedEvent.from(IncidentEventAction.RESOLVED, effective, service, latestCheck.getCheckedAt())
+                    );
                     log.info("Resolved HIGH_LATENCY incident for service '{}' (ID: {})", service.getName(), incident.getId());
                 }
             }
@@ -308,16 +356,26 @@ public class AnomalyDetectionServiceImpl implements AnomalyDetectionService {
                             errorRate * 100.0, incident.getOccurrenceCount()
                     );
                     incident.escalate(IncidentSeverity.CRITICAL, latestCheck.getCheckedAt(), escalationDetails);
-                    incidentRepository.save(incident);
+                    Incident saved = incidentRepository.save(incident);
+                    Incident effective = saved != null ? saved : incident;
                     notificationEnqueuer.incidentEscalated(incident);
                     incidentMetrics.recordOccurrence();
                     anomalyMetrics.recordEscalation(IncidentType.HIGH_ERROR_RATE);
+                    RealtimeEventSupport.publishAfterCommit(
+                            eventPublisher,
+                            IncidentChangedEvent.from(IncidentEventAction.ESCALATED, effective, service, latestCheck.getCheckedAt())
+                    );
                     log.warn("Escalated HIGH_ERROR_RATE incident {} to CRITICAL for service '{}'",
                             incident.getId(), service.getName());
                 } else {
-                    incidentRepository.save(incident);
+                    Incident saved = incidentRepository.save(incident);
+                    Incident effective = saved != null ? saved : incident;
                     notificationEnqueuer.incidentOccurrence(incident);
                     incidentMetrics.recordOccurrence();
+                    RealtimeEventSupport.publishAfterCommit(
+                            eventPublisher,
+                            IncidentChangedEvent.from(IncidentEventAction.OCCURRENCE, effective, service, latestCheck.getCheckedAt())
+                    );
                 }
                 if (service.getStatus() == com.pulseguard.service.model.ServiceStatus.HEALTHY) {
                     service.updateStatus(com.pulseguard.service.model.ServiceStatus.DEGRADED);
@@ -339,14 +397,19 @@ public class AnomalyDetectionServiceImpl implements AnomalyDetectionService {
 
                 try {
                     Incident saved = incidentRepository.save(incident);
+                    Incident effective = saved != null ? saved : incident;
                     notificationEnqueuer.incidentOpened(saved);
                     incidentMetrics.recordCreated();
                     tracker.errorRateBreaches.set(0);
                     if (service.getStatus() == com.pulseguard.service.model.ServiceStatus.HEALTHY) {
                         service.updateStatus(com.pulseguard.service.model.ServiceStatus.DEGRADED);
                     }
+                    RealtimeEventSupport.publishAfterCommit(
+                            eventPublisher,
+                            IncidentChangedEvent.from(IncidentEventAction.OPENED, effective, service, latestCheck.getCheckedAt())
+                    );
                     log.warn("Created HIGH_ERROR_RATE incident for service '{}': severity={}, errorRate=%.1f%%",
-                            service.getName(), saved.getSeverity(), errorRate * 100.0);
+                            service.getName(), effective.getSeverity(), errorRate * 100.0);
                 } catch (DataIntegrityViolationException ex) {
                     log.warn("Concurrent HIGH_ERROR_RATE incident caught by unique constraint for service '{}'", service.getName());
                 }
@@ -362,13 +425,18 @@ public class AnomalyDetectionServiceImpl implements AnomalyDetectionService {
                             recoveries, errorRate * 100.0
                     );
                     incident.resolve(latestCheck.getCheckedAt(), resolution);
-                    incidentRepository.save(incident);
+                    Incident saved = incidentRepository.save(incident);
+                    Incident effective = saved != null ? saved : incident;
                     notificationEnqueuer.incidentResolved(incident);
                     incidentMetrics.recordResolved();
                     tracker.errorRateRecoveries.set(0);
                     if (service.getStatus() == com.pulseguard.service.model.ServiceStatus.DEGRADED) {
                         service.updateStatus(com.pulseguard.service.model.ServiceStatus.HEALTHY);
                     }
+                    RealtimeEventSupport.publishAfterCommit(
+                            eventPublisher,
+                            IncidentChangedEvent.from(IncidentEventAction.RESOLVED, effective, service, latestCheck.getCheckedAt())
+                    );
                     log.info("Resolved HIGH_ERROR_RATE incident for service '{}' (ID: {})", service.getName(), incident.getId());
                 }
             }

@@ -1,5 +1,6 @@
 package com.pulseguard.notification.service;
 
+import com.pulseguard.common.exception.InvalidStateTransitionException;
 import com.pulseguard.common.exception.ResourceNotFoundException;
 import com.pulseguard.notification.dto.NotificationAttemptResponse;
 import com.pulseguard.notification.dto.NotificationDetailResponse;
@@ -11,6 +12,9 @@ import com.pulseguard.notification.model.OutboxStatus;
 import com.pulseguard.notification.repository.NotificationAttemptRepository;
 import com.pulseguard.notification.repository.NotificationOutboxRepository;
 import jakarta.persistence.criteria.Predicate;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -19,6 +23,8 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -27,6 +33,7 @@ import java.util.UUID;
 @Transactional(readOnly = true)
 public class NotificationManagementServiceImpl implements NotificationManagementService {
 
+    private static final Logger log = LoggerFactory.getLogger(NotificationManagementServiceImpl.class);
     private static final int MAX_PAGE_SIZE = 100;
     private static final Sort DEFAULT_SORT = Sort.by(Sort.Direction.DESC, "createdAt");
     private static final java.util.Set<String> ALLOWED_SORT_FIELDS = java.util.Set.of(
@@ -37,13 +44,24 @@ public class NotificationManagementServiceImpl implements NotificationManagement
 
     private final NotificationOutboxRepository outboxRepository;
     private final NotificationAttemptRepository attemptRepository;
+    private final Clock clock;
 
     public NotificationManagementServiceImpl(
             NotificationOutboxRepository outboxRepository,
             NotificationAttemptRepository attemptRepository
     ) {
+        this(outboxRepository, attemptRepository, Clock.systemUTC());
+    }
+
+    @Autowired
+    public NotificationManagementServiceImpl(
+            NotificationOutboxRepository outboxRepository,
+            NotificationAttemptRepository attemptRepository,
+            @Autowired(required = false) Clock clock
+    ) {
         this.outboxRepository = outboxRepository;
         this.attemptRepository = attemptRepository;
+        this.clock = clock != null ? clock : Clock.systemUTC();
     }
 
     @Override
@@ -82,6 +100,32 @@ public class NotificationManagementServiceImpl implements NotificationManagement
                 .toList();
 
         return NotificationDetailResponse.from(notification, attemptResponses);
+    }
+
+    @Override
+    @Transactional
+    public NotificationResponse retryNotification(UUID id) {
+        Instant now = clock.instant();
+        int updated = outboxRepository.resetDeadToPending(id, now, OutboxStatus.PENDING, OutboxStatus.DEAD);
+        if (updated == 0) {
+            NotificationOutbox existing = outboxRepository.findById(id)
+                    .orElseThrow(() -> new ResourceNotFoundException("Notification", id));
+            throw new InvalidStateTransitionException(
+                    String.format(
+                            "Notification '%s' cannot be retried from status %s; only DEAD notifications can be replayed",
+                            id, existing.getStatus()
+                    )
+            );
+        }
+
+        // Clear prior attempt records so subsequent dispatch attempts starting at #1 do not collide with
+        // the unique (outbox_id, attempt_number) constraint.
+        outboxRepository.deleteAttemptsByOutboxId(id);
+
+        NotificationOutbox replayed = outboxRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Notification", id));
+        log.info("Replayed DEAD notification outbox entry '{}' back to PENDING", id);
+        return NotificationResponse.from(replayed);
     }
 
     private Pageable sanitizePageable(Pageable pageable) {

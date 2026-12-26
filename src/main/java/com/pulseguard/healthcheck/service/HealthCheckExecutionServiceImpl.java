@@ -7,11 +7,14 @@ import com.pulseguard.healthcheck.model.HealthCheck;
 import com.pulseguard.healthcheck.prober.HttpHealthProber;
 import com.pulseguard.healthcheck.prober.ProbeResult;
 import com.pulseguard.healthcheck.repository.HealthCheckRepository;
+import com.pulseguard.realtime.event.HealthCheckCompletedEvent;
+import com.pulseguard.realtime.event.RealtimeEventSupport;
 import com.pulseguard.service.model.MonitoredService;
 import com.pulseguard.service.repository.ServiceRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -40,6 +43,7 @@ public class HealthCheckExecutionServiceImpl implements HealthCheckExecutionServ
     private final HttpHealthProber httpHealthProber;
     private final com.pulseguard.incident.service.IncidentDetectionService incidentDetectionService;
     private final TransactionOperations transactionOperations;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Autowired
     public HealthCheckExecutionServiceImpl(
@@ -47,7 +51,8 @@ public class HealthCheckExecutionServiceImpl implements HealthCheckExecutionServ
             HealthCheckRepository healthCheckRepository,
             HttpHealthProber httpHealthProber,
             @Autowired(required = false) com.pulseguard.incident.service.IncidentDetectionService incidentDetectionService,
-            @Autowired(required = false) PlatformTransactionManager transactionManager
+            @Autowired(required = false) PlatformTransactionManager transactionManager,
+            @Autowired(required = false) ApplicationEventPublisher eventPublisher
     ) {
         this.serviceRepository = serviceRepository;
         this.healthCheckRepository = healthCheckRepository;
@@ -56,6 +61,17 @@ public class HealthCheckExecutionServiceImpl implements HealthCheckExecutionServ
         this.transactionOperations = transactionManager != null
                 ? new TransactionTemplate(transactionManager)
                 : TransactionOperations.withoutTransaction();
+        this.eventPublisher = eventPublisher;
+    }
+
+    public HealthCheckExecutionServiceImpl(
+            ServiceRepository serviceRepository,
+            HealthCheckRepository healthCheckRepository,
+            HttpHealthProber httpHealthProber,
+            com.pulseguard.incident.service.IncidentDetectionService incidentDetectionService,
+            PlatformTransactionManager transactionManager
+    ) {
+        this(serviceRepository, healthCheckRepository, httpHealthProber, incidentDetectionService, transactionManager, null);
     }
 
     public HealthCheckExecutionServiceImpl(
@@ -64,7 +80,7 @@ public class HealthCheckExecutionServiceImpl implements HealthCheckExecutionServ
             HttpHealthProber httpHealthProber,
             com.pulseguard.incident.service.IncidentDetectionService incidentDetectionService
     ) {
-        this(serviceRepository, healthCheckRepository, httpHealthProber, incidentDetectionService, null);
+        this(serviceRepository, healthCheckRepository, httpHealthProber, incidentDetectionService, null, null);
     }
 
     public HealthCheckExecutionServiceImpl(
@@ -72,7 +88,7 @@ public class HealthCheckExecutionServiceImpl implements HealthCheckExecutionServ
             HealthCheckRepository healthCheckRepository,
             HttpHealthProber httpHealthProber
     ) {
-        this(serviceRepository, healthCheckRepository, httpHealthProber, null, null);
+        this(serviceRepository, healthCheckRepository, httpHealthProber, null, null, null);
     }
 
     @Override
@@ -96,7 +112,7 @@ public class HealthCheckExecutionServiceImpl implements HealthCheckExecutionServ
         ProbeResult probeResult = httpHealthProber.probe(targetUrl, timeoutMs);
 
         // Step 3: Persist check result, update service status, and evaluate incidents in a short transaction
-        return transactionOperations.execute(status -> {
+        HealthCheckExecutionOutcome outcome = transactionOperations.execute(status -> {
             MonitoredService service = serviceRepository.findWithLockById(serviceId)
                     .or(() -> serviceRepository.findById(serviceId))
                     .orElseThrow(() -> new ResourceNotFoundException("Service", serviceId));
@@ -127,8 +143,24 @@ public class HealthCheckExecutionServiceImpl implements HealthCheckExecutionServ
             log.info("Health check completed for service '{}' with result: {}, latency: {}ms, new status: {}",
                     service.getName(), probeResult.result(), probeResult.responseTimeMs(), service.getStatus());
 
-            return HealthCheckResponse.from(savedCheck);
+            return new HealthCheckExecutionOutcome(
+                    HealthCheckResponse.from(savedCheck),
+                    HealthCheckCompletedEvent.from(service, savedCheck)
+            );
         });
+
+        // Step 4: Publish real-time event strictly AFTER transaction commits and outside any DB lock
+        if (outcome != null) {
+            RealtimeEventSupport.publishAfterCommit(eventPublisher, outcome.event());
+            return outcome.response();
+        }
+        return null;
+    }
+
+    private record HealthCheckExecutionOutcome(
+            HealthCheckResponse response,
+            HealthCheckCompletedEvent event
+    ) {
     }
 
     @Override

@@ -12,6 +12,7 @@ import org.springframework.data.web.PageableDefault;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -42,6 +43,12 @@ public class NotificationController {
     @GetMapping("/{id}")
     public ResponseEntity<NotificationDetailResponse> getNotificationById(@PathVariable UUID id) {
         NotificationDetailResponse result = managementService.getNotificationById(id);
+        return ResponseEntity.ok(result);
+    }
+
+    @PostMapping("/{id}/retry")
+    public ResponseEntity<NotificationResponse> retryNotification(@PathVariable UUID id) {
+        NotificationResponse result = managementService.retryNotification(id);
         return ResponseEntity.ok(result);
     }
 }

@@ -19,4 +19,6 @@ public interface NotificationManagementService {
     );
 
     NotificationDetailResponse getNotificationById(UUID id);
+
+    NotificationResponse retryNotification(UUID id);
 }
