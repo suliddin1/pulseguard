@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PulseGuard &mdash; Operational Command Console</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <svg class="svg-sprite" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="pg-logo" viewBox="0 0 28 28">
+        <rect x="1" y="1" width="26" height="26" rx="2" fill="#111317"/>
+        <path d="M4.5 14.5H9L11.5 8.5L14.5 20L17.5 12L19.5 14.5H23.5" stroke="#F4F2EC" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" fill="none"/>
+        <rect x="21" y="4.5" width="2.5" height="2.5" fill="#0F7A4D"/>
+      </symbol>
+      <symbol id="icon-plus" viewBox="0 0 16 16">
+        <path d="M8 3V13M3 8H13" stroke="currentColor" stroke-width="1.7" stroke-linecap="square"/>
+      </symbol>
+      <symbol id="icon-refresh" viewBox="0 0 16 16">
+        <path d="M13 8A5 5 0 1 1 11.5 4.4M13 2.5V5.5H10" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" fill="none"/>
+      </symbol>
+      <symbol id="icon-key" viewBox="0 0 16 16">
+        <circle cx="5.5" cy="8" r="3" stroke="currentColor" stroke-width="1.5" fill="none"/>
+        <path d="M8.5 8H14.5M12 8V10.5M14 8V10" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/>
+      </symbol>
+      <symbol id="icon-external" viewBox="0 0 16 16">
+        <path d="M6.5 3.5H3.5V12.5H12.5V9.5M9.5 3.5H12.5V6.5M12.5 3.5L7.5 8.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" fill="none"/>
+      </symbol>
+      <symbol id="icon-probe" viewBox="0 0 16 16">
+        <path d="M2 8.5H5L6.7 4L9.2 12L11 7.2L12.2 8.5H14" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" fill="none"/>
+      </symbol>
+      <symbol id="icon-edit" viewBox="0 0 16 16">
+        <path d="M11 2.5L13.5 5L5.5 13H3V10.5L11 2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="miter" fill="none"/>
+      </symbol>
+      <symbol id="icon-trash" viewBox="0 0 16 16">
+        <path d="M3 4.5H13M6 4.5V2.8H10V4.5M4.5 4.5L5.2 13.5H10.8L11.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" fill="none"/>
+      </symbol>
+      <symbol id="icon-close" viewBox="0 0 16 16">
+        <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/>
+      </symbol>
+      <symbol id="icon-replay" viewBox="0 0 16 16">
+        <path d="M3 8A5 5 0 1 0 4.5 4.4M3 2.5V5.5H6" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" fill="none"/>
+      </symbol>
+      <symbol id="icon-search" viewBox="0 0 16 16">
+        <circle cx="7" cy="7" r="4.2" stroke="currentColor" stroke-width="1.5" fill="none"/>
+        <path d="M10.3 10.3L13.5 13.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/>
+      </symbol>
+      <symbol id="status-healthy" viewBox="0 0 12 12">
+        <rect x="2" y="2" width="8" height="8" fill="currentColor"/>
+      </symbol>
+      <symbol id="status-degraded" viewBox="0 0 12 12">
+        <polygon points="6,1.5 11,10.5 1,10.5" fill="currentColor"/>
+      </symbol>
+      <symbol id="status-unhealthy" viewBox="0 0 12 12">
+        <rect x="1.5" y="1.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M4 4L8 8M8 4L4 8" stroke="currentColor" stroke-width="1.6"/>
+      </symbol>
+      <symbol id="status-unknown" viewBox="0 0 12 12">
+        <rect x="2.2" y="2.2" width="7.6" height="7.6" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <div class="console-shell">
+    <!-- Top Instrument Bar -->
+    <header class="instrument-bar">
+      <div class="brand-cluster">
+        <svg class="brand-mark" width="28" height="28" aria-hidden="true"><use href="#pg-logo"></use></svg>
+        <div class="brand-copy">
+          <span class="brand-name">PULSEGUARD</span>
+          <span class="brand-sub">OPERATIONAL COMMAND CONSOLE</span>
+        </div>
+        <div class="header-divider" aria-hidden="true"></div>
+        <button type="button" id="stream-indicator" class="stream-readout state-connecting" title="Inspect live SSE telemetry stream">
+          <span class="stream-reticle" aria-hidden="true"></span>
+          <span id="stream-status-text" class="stream-label">CONNECTING</span>
+          <span class="stream-sep" aria-hidden="true">/</span>
+          <span id="stream-event-count" class="mono-num">0 EVT</span>
+        </button>
+      </div>
+
+      <nav class="action-cluster" aria-label="Console actions">
+        <button type="button" id="btn-apikey" class="btn btn-utility">
+          <svg width="14" height="14" aria-hidden="true"><use href="#icon-key"></use></svg>
+          <span id="apikey-label">API Key</span>
+        </button>
+        <a href="/swagger-ui.html" target="_blank" rel="noopener noreferrer" class="btn btn-utility">
+          <span>OpenAPI</span>
+          <svg width="12" height="12" aria-hidden="true"><use href="#icon-external"></use></svg>
+        </a>
+        <a href="/actuator/prometheus" target="_blank" rel="noopener noreferrer" class="btn btn-utility">
+          <span>Prometheus</span>
+          <svg width="12" height="12" aria-hidden="true"><use href="#icon-external"></use></svg>
+        </a>
+        <button type="button" id="btn-refresh" class="btn btn-utility" title="Refresh all telemetry (shortcut: R)">
+          <svg width="14" height="14" aria-hidden="true"><use href="#icon-refresh"></use></svg>
+          <span>Refresh</span>
+        </button>
+        <button type="button" id="btn-register-service" class="btn btn-primary" title="Register a new monitored service (shortcut: N)">
+          <svg width="14" height="14" aria-hidden="true"><use href="#icon-plus"></use></svg>
+          <span>Register Service</span>
+        </button>
+      </nav>
+    </header>
+
+    <!-- Auth Required Notice -->
+    <div id="auth-banner" class="auth-banner" role="alert" hidden>
+      <div class="auth-banner-copy">
+        <span class="auth-banner-tag">401 AUTHENTICATION REQUIRED</span>
+        <span>This PulseGuard instance enforces API key authentication. Set an operator key in session storage to load fleet telemetry and open the live event stream.</span>
+      </div>
+      <button type="button" id="btn-banner-apikey" class="btn btn-primary btn-sm">Configure API Key</button>
+    </div>
+
+    <!-- Fleet KPI Telemetry Strip -->
+    <section class="kpi-strip" aria-label="Fleet telemetry summary">
+      <article class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">GLOBAL 24H UPTIME</span>
+          <span class="kpi-unit">SLA</span>
+        </div>
+        <div id="kpi-uptime-value" class="kpi-value mono-num">--</div>
+        <div id="kpi-uptime-meta" class="kpi-meta mono-num">Awaiting probe telemetry</div>
+      </article>
+
+      <article class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">FLEET HEALTH</span>
+          <span id="kpi-fleet-meta" class="kpi-unit mono-num">0 TOTAL</span>
+        </div>
+        <div class="fleet-breakdown" aria-label="Fleet status counts">
+          <div class="fleet-metric tone-healthy">
+            <span class="fleet-metric-code">HLTH</span>
+            <span id="kpi-fleet-healthy" class="fleet-metric-val mono-num">0</span>
+          </div>
+          <div class="fleet-metric tone-degraded">
+            <span class="fleet-metric-code">DEGR</span>
+            <span id="kpi-fleet-degraded" class="fleet-metric-val mono-num">0</span>
+          </div>
+          <div class="fleet-metric tone-unhealthy">
+            <span class="fleet-metric-code">UNHL</span>
+            <span id="kpi-fleet-unhealthy" class="fleet-metric-val mono-num">0</span>
+          </div>
+          <div class="fleet-metric tone-unknown">
+            <span class="fleet-metric-code">UNKN</span>
+            <span id="kpi-fleet-unknown" class="fleet-metric-val mono-num">0</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">OPEN INCIDENTS</span>
+          <span id="kpi-incidents-resolved" class="kpi-unit mono-num">0 RESOLVED 24H</span>
+        </div>
+        <div class="kpi-split-row">
+          <span id="kpi-incidents-total" class="kpi-value mono-num">0</span>
+          <div class="kpi-badges">
+            <span class="signal-chip tone-unhealthy"><span id="kpi-incidents-critical" class="mono-num">0</span> CRIT</span>
+            <span class="signal-chip tone-degraded"><span id="kpi-incidents-warning" class="mono-num">0</span> WARN</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">24H CHECKS EXECUTED</span>
+          <span class="kpi-unit">PROBES</span>
+        </div>
+        <div id="kpi-checks-total" class="kpi-value mono-num">0</div>
+        <div id="kpi-checks-breakdown" class="kpi-meta mono-num">0 OK &middot; 0 FAIL &middot; 0 T/O</div>
+      </article>
+
+      <article class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">NOTIFICATION OUTBOX</span>
+          <span id="kpi-outbox-meta" class="kpi-unit mono-num">0 SENT 24H</span>
+        </div>
+        <div class="kpi-split-row">
+          <div class="outbox-kpis">
+            <div class="outbox-kpi-item">
+              <span class="outbox-kpi-label">PEND</span>
+              <span id="kpi-outbox-pending" class="kpi-value-sm mono-num">0</span>
+            </div>
+            <div class="outbox-kpi-item">
+              <span class="outbox-kpi-label">DEAD</span>
+              <span id="kpi-outbox-dead" class="kpi-value-sm mono-num">0</span>
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- Main Asymmetric Split Workspace (62% / 38%) -->
+    <main class="workspace-grid">
+      <!-- Primary Left Column -->
+      <section class="primary-column" aria-label="Service registry and analytics inspector">
+        <div class="panel-frame">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h1 class="panel-title">SERVICE REGISTRY</h1>
+              <span id="registry-count" class="mono-tag mono-num">0 SERVICES</span>
+            </div>
+            <div class="registry-toolbar">
+              <label class="search-box" aria-label="Search monitored services">
+                <svg class="search-icon" width="14" height="14" aria-hidden="true"><use href="#icon-search"></use></svg>
+                <input type="search" id="service-search" placeholder="Filter name or URL (/)" autocomplete="off" spellcheck="false">
+              </label>
+              <label class="select-wrap" aria-label="Filter by enabled state">
+                <select id="enabled-filter">
+                  <option value="all">State: All</option>
+                  <option value="true">Enabled Only</option>
+                  <option value="false">Paused Only</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div id="status-filter-group" class="filter-tabs" role="tablist" aria-label="Filter services by status">
+            <button type="button" class="filter-tab is-active" role="tab" aria-selected="true" data-status-filter="ALL">ALL</button>
+            <button type="button" class="filter-tab" role="tab" aria-selected="false" data-status-filter="HEALTHY">HEALTHY</button>
+            <button type="button" class="filter-tab" role="tab" aria-selected="false" data-status-filter="DEGRADED">DEGRADED</button>
+            <button type="button" class="filter-tab" role="tab" aria-selected="false" data-status-filter="UNHEALTHY">UNHEALTHY</button>
+            <button type="button" class="filter-tab" role="tab" aria-selected="false" data-status-filter="UNKNOWN">UNKNOWN</button>
+          </div>
+
+          <div id="service-table-wrap" class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">SERVICE / ENDPOINT</th>
+                  <th scope="col">STATUS</th>
+                  <th scope="col">CADENCE</th>
+                  <th scope="col">ACTIVE</th>
+                  <th scope="col" class="col-actions">ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody id="service-tbody"></tbody>
+            </table>
+          </div>
+
+          <div id="registry-hint-bar" class="panel-footer-hint mono-num">
+            <span>Select any service row to inspect SLA uptime buckets, latency percentiles, and recent checks</span>
+            <span class="hint-keys">Shortcuts: / search &middot; R refresh &middot; N register</span>
+          </div>
+
+          <div id="service-empty-state" class="empty-state" hidden>
+            <div class="empty-state-mark" aria-hidden="true">
+              <svg width="28" height="28"><use href="#pg-logo"></use></svg>
+            </div>
+            <h2 id="empty-state-title" class="empty-state-title">No services registered</h2>
+            <p id="empty-state-desc" class="empty-state-desc">Register an HTTP or HTTPS endpoint to begin scheduled availability checks, latency percentiles, and anomaly incident tracking.</p>
+            <button type="button" id="btn-empty-register" class="btn btn-primary">
+              <svg width="14" height="14" aria-hidden="true"><use href="#icon-plus"></use></svg>
+              <span>Register First Service</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Selected Service Deep-Dive Inspector -->
+        <section id="service-inspector" class="panel-frame inspector-panel" aria-label="Selected service telemetry inspector" hidden>
+          <div class="inspector-header">
+            <div class="inspector-identity">
+              <div class="inspector-title-row">
+                <span class="inspector-kicker">TELEMETRY INSPECTOR</span>
+                <span id="inspector-status" class="status-badge"></span>
+                <span id="inspector-enabled" class="mono-tag">ENABLED</span>
+              </div>
+              <h2 id="inspector-title" class="inspector-title">Service Name</h2>
+              <div id="inspector-url" class="inspector-url mono-num">https://...</div>
+              <p id="inspector-description" class="inspector-desc" hidden></p>
+            </div>
+            <div class="inspector-controls">
+              <div id="window-selector" class="window-selector" role="group" aria-label="Analytics time window">
+                <button type="button" class="window-btn" data-window="1h">1H</button>
+                <button type="button" class="window-btn" data-window="6h">6H</button>
+                <button type="button" class="window-btn is-active" data-window="24h">24H</button>
+                <button type="button" class="window-btn" data-window="7d">7D</button>
+                <button type="button" class="window-btn" data-window="30d">30D</button>
+              </div>
+              <button type="button" id="inspector-probe-btn" class="btn btn-utility btn-sm">
+                <svg width="13" height="13" aria-hidden="true"><use href="#icon-probe"></use></svg>
+                <span>Probe Now</span>
+              </button>
+              <button type="button" id="inspector-edit-btn" class="btn btn-utility btn-sm">
+                <svg width="13" height="13" aria-hidden="true"><use href="#icon-edit"></use></svg>
+                <span>Edit</span>
+              </button>
+              <button type="button" id="inspector-close-btn" class="btn btn-icon" aria-label="Close service inspector">
+                <svg width="14" height="14" aria-hidden="true"><use href="#icon-close"></use></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- SLA Summary Row -->
+          <div class="sla-grid">
+            <div class="sla-metric">
+              <span class="sla-label">SLA UPTIME</span>
+              <span id="inspector-uptime" class="sla-value mono-num">--</span>
+            </div>
+            <div class="sla-metric">
+              <span class="sla-label">ERROR RATE</span>
+              <span id="inspector-error-rate" class="sla-value mono-num">--</span>
+            </div>
+            <div class="sla-metric">
+              <span class="sla-label">MTTR</span>
+              <span id="inspector-mttr" class="sla-value mono-num">--</span>
+            </div>
+            <div class="sla-metric">
+              <span class="sla-label">TOTAL DOWNTIME</span>
+              <span id="inspector-downtime" class="sla-value mono-num">--</span>
+            </div>
+            <div class="sla-metric">
+              <span class="sla-label">WINDOW CHECKS</span>
+              <span id="inspector-checks-total" class="sla-value mono-num">0</span>
+              <span id="inspector-checks-summary" class="sla-sub-meta mono-num">0 ok &middot; 0 fail &middot; 0 t/o</span>
+            </div>
+          </div>
+
+          <!-- Latency Percentiles Strip -->
+          <div class="latency-strip" aria-label="Latency percentiles in milliseconds">
+            <div class="latency-cell"><span class="lat-key">MIN</span><span id="lat-min" class="lat-val mono-num">--</span></div>
+            <div class="latency-cell"><span class="lat-key">AVG</span><span id="lat-avg" class="lat-val mono-num">--</span></div>
+            <div class="latency-cell"><span class="lat-key">P50</span><span id="lat-p50" class="lat-val mono-num">--</span></div>
+            <div class="latency-cell"><span class="lat-key">P95</span><span id="lat-p95" class="lat-val mono-num">--</span></div>
+            <div class="latency-cell"><span class="lat-key">P99</span><span id="lat-p99" class="lat-val mono-num">--</span></div>
+            <div class="latency-cell"><span class="lat-key">MAX</span><span id="lat-max" class="lat-val mono-num">--</span></div>
+          </div>
+
+          <!-- Two Bespoke SVG Visualizations -->
+          <div class="charts-grid">
+            <div class="chart-panel">
+              <div class="chart-header">
+                <span class="chart-title">24-BUCKET AVAILABILITY STRIP</span>
+                <div class="chart-legend">
+                  <span class="legend-item"><span class="legend-swatch swatch-healthy"></span>&ge;99.5%</span>
+                  <span class="legend-item"><span class="legend-swatch swatch-p95"></span>&ge;95%</span>
+                  <span class="legend-item"><span class="legend-swatch swatch-fault"></span>&lt;95%</span>
+                </div>
+              </div>
+              <div id="uptime-chart-readout" class="chart-subreadout mono-num">Hover bucket to inspect</div>
+              <div id="uptime-chart-container" class="chart-stage"></div>
+            </div>
+
+            <div class="chart-panel">
+              <div class="chart-header">
+                <span class="chart-title">LATENCY SERIES (AVG / P95)</span>
+                <div class="chart-legend">
+                  <span class="legend-item"><span class="legend-swatch swatch-avg"></span>AVG</span>
+                  <span class="legend-item"><span class="legend-swatch swatch-p95"></span>P95</span>
+                </div>
+              </div>
+              <div id="latency-chart-readout" class="chart-subreadout mono-num">Hover timeline to read bucket percentiles</div>
+              <div id="latency-chart-container" class="chart-stage"></div>
+            </div>
+          </div>
+
+          <!-- Recent Health Checks Table -->
+          <div class="subpanel-header">
+            <h3 class="subpanel-title">RECENT HEALTH CHECKS</h3>
+            <span class="mono-tag">LATEST 15</span>
+          </div>
+          <div class="table-wrap table-wrap-compact">
+            <table class="data-table data-table-compact">
+              <thead>
+                <tr>
+                  <th scope="col">TIMESTAMP (UTC)</th>
+                  <th scope="col">RESULT</th>
+                  <th scope="col">HTTP</th>
+                  <th scope="col">LATENCY</th>
+                  <th scope="col">DIAGNOSTIC</th>
+                </tr>
+              </thead>
+              <tbody id="inspector-checks-tbody"></tbody>
+            </table>
+            <div id="inspector-checks-empty" class="inline-empty" hidden>No health checks recorded yet for this service. Trigger a probe to collect baseline data.</div>
+          </div>
+        </section>
+      </section>
+
+      <!-- Secondary Right Rail -->
+      <aside class="secondary-rail" aria-label="Incidents, outbox, and live event stream">
+        <div class="panel-frame rail-frame">
+          <div class="rail-tabs" role="tablist" aria-label="Operational feeds">
+            <button type="button" id="tab-btn-incidents" class="rail-tab is-active" role="tab" aria-selected="true" aria-controls="panel-incidents" data-rail-tab="incidents">
+              <span>INCIDENTS</span>
+              <span id="tab-count-incidents" class="tab-count mono-num">0</span>
+            </button>
+            <button type="button" id="tab-btn-outbox" class="rail-tab" role="tab" aria-selected="false" aria-controls="panel-outbox" data-rail-tab="outbox">
+              <span>OUTBOX</span>
+              <span id="tab-count-outbox" class="tab-count mono-num">0</span>
+            </button>
+            <button type="button" id="tab-btn-stream" class="rail-tab" role="tab" aria-selected="false" aria-controls="panel-stream" data-rail-tab="stream">
+              <span>LIVE STREAM</span>
+              <span id="tab-count-stream" class="tab-count mono-num">0</span>
+            </button>
+          </div>
+
+          <!-- Incidents Tab Panel -->
+          <div id="panel-incidents" class="rail-panel" role="tabpanel" aria-labelledby="tab-btn-incidents">
+            <div class="rail-toolbar">
+              <div id="incident-scope-group" class="segmented-control" role="group" aria-label="Incident status filter">
+                <button type="button" class="seg-btn is-active" data-incident-scope="OPEN">Open</button>
+                <button type="button" class="seg-btn" data-incident-scope="ALL">All</button>
+              </div>
+              <label class="select-wrap select-wrap-sm" aria-label="Filter incidents by severity">
+                <select id="incident-severity-filter">
+                  <option value="ALL">Severity: All</option>
+                  <option value="CRITICAL">Critical</option>
+                  <option value="WARNING">Warning</option>
+                </select>
+              </label>
+            </div>
+            <div id="incidents-list" class="feed-list"></div>
+            <div id="incidents-empty" class="inline-empty" hidden>No matching incidents in this view.</div>
+          </div>
+
+          <!-- Outbox Tab Panel -->
+          <div id="panel-outbox" class="rail-panel" role="tabpanel" aria-labelledby="tab-btn-outbox" hidden>
+            <div class="rail-toolbar rail-toolbar-wrap">
+              <div id="outbox-status-group" class="segmented-control" role="group" aria-label="Filter outbox by delivery status">
+                <button type="button" class="seg-btn is-active" data-outbox-status="ALL">All</button>
+                <button type="button" class="seg-btn" data-outbox-status="PENDING">Pend</button>
+                <button type="button" class="seg-btn" data-outbox-status="PROCESSING">Proc</button>
+                <button type="button" class="seg-btn" data-outbox-status="DELIVERED">Sent</button>
+                <button type="button" class="seg-btn" data-outbox-status="DEAD">Dead</button>
+              </div>
+            </div>
+            <div id="outbox-list" class="feed-list"></div>
+            <div id="outbox-empty" class="inline-empty" hidden>No notification records match this filter.</div>
+          </div>
+
+          <!-- Live Stream Tab Panel -->
+          <div id="panel-stream" class="rail-panel" role="tabpanel" aria-labelledby="tab-btn-stream" hidden>
+            <div class="rail-toolbar">
+              <div class="stream-panel-meta">
+                <span id="stream-panel-status" class="mono-tag">CONNECTING</span>
+                <span id="stream-subscribers-meta" class="mono-muted mono-num"></span>
+              </div>
+              <div class="rail-toolbar-actions">
+                <button type="button" id="btn-stream-reconnect" class="btn btn-utility btn-xs">Reconnect</button>
+                <button type="button" id="btn-stream-clear" class="btn btn-utility btn-xs">Clear</button>
+              </div>
+            </div>
+            <div id="stream-list" class="feed-list stream-feed-list"></div>
+            <div id="stream-empty" class="inline-empty">Listening for live health check and incident events on /api/v1/stream/events...</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Register / Edit Service Modal -->
+  <dialog id="service-dialog" class="pg-dialog" closedby="any" aria-labelledby="service-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <span class="dialog-kicker">SERVICE CONFIGURATION</span>
+        <h1 id="service-dialog-title" class="dialog-title">Register Monitored Service</h1>
+      </div>
+      <button type="button" id="btn-service-x" class="btn btn-icon" aria-label="Close dialog">
+        <svg width="14" height="14" aria-hidden="true"><use href="#icon-close"></use></svg>
+      </button>
+    </div>
+
+    <form id="service-form" class="dialog-body" novalidate>
+      <input type="hidden" id="service-id-input">
+      <div id="service-form-error" class="form-alert" role="alert" hidden></div>
+
+      <div class="form-field">
+        <label for="field-name">Service Name <span class="req-mark">*</span></label>
+        <input type="text" id="field-name" name="name" required minlength="2" maxlength="100" placeholder="e.g. Payments API" autofocus>
+        <span id="err-name" class="field-error" aria-live="polite"></span>
+      </div>
+
+      <div class="form-field">
+        <label for="field-url">Target Health Endpoint URL <span class="req-mark">*</span></label>
+        <input type="url" id="field-url" name="url" required maxlength="2048" placeholder="https://api.example.com/health" class="mono-input">
+        <span id="err-url" class="field-error" aria-live="polite"></span>
+      </div>
+
+      <div class="form-field">
+        <label for="field-description">Description</label>
+        <textarea id="field-description" name="description" rows="2" maxlength="500" placeholder="Optional ownership notes or service role"></textarea>
+        <span id="err-description" class="field-error" aria-live="polite"></span>
+      </div>
+
+      <div class="form-row-two">
+        <div class="form-field">
+          <label for="field-interval">Check Interval (seconds) <span class="req-mark">*</span></label>
+          <input type="number" id="field-interval" name="checkIntervalSeconds" required min="5" max="86400" value="60" class="mono-input">
+          <span class="field-hint">5 to 86,400 seconds</span>
+          <span id="err-checkIntervalSeconds" class="field-error" aria-live="polite"></span>
+        </div>
+
+        <div class="form-field">
+          <label for="field-timeout">Probe Timeout (ms) <span class="req-mark">*</span></label>
+          <input type="number" id="field-timeout" name="timeoutMs" required min="500" max="60000" value="5000" class="mono-input">
+          <span class="field-hint">500 to 60,000 ms</span>
+          <span id="err-timeoutMs" class="field-error" aria-live="polite"></span>
+        </div>
+      </div>
+
+      <div class="dialog-foot">
+        <button type="button" id="btn-service-cancel" class="btn btn-utility">Cancel</button>
+        <button type="submit" id="btn-service-submit" class="btn btn-primary">Register Service</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirm Delete Service Modal -->
+  <dialog id="delete-dialog" class="pg-dialog pg-dialog-sm" closedby="any" aria-labelledby="delete-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <span class="dialog-kicker tone-unhealthy-text">DESTRUCTIVE ACTION</span>
+        <h1 id="delete-dialog-title" class="dialog-title">Delete Monitored Service</h1>
+      </div>
+      <button type="button" id="btn-delete-x" class="btn btn-icon" aria-label="Close dialog">
+        <svg width="14" height="14" aria-hidden="true"><use href="#icon-close"></use></svg>
+      </button>
+    </div>
+    <div class="dialog-body">
+      <p class="dialog-copy">Remove <strong id="delete-service-name"></strong> from PulseGuard monitoring? Scheduled health checks will stop immediately and associated service telemetry will be removed.</p>
+      <div id="delete-service-url" class="code-well mono-num"></div>
+      <div id="delete-dialog-error" class="form-alert" role="alert" hidden></div>
+      <div class="dialog-foot">
+        <button type="button" id="btn-delete-cancel" class="btn btn-utility" autofocus>Cancel</button>
+        <button type="button" id="btn-delete-confirm" class="btn btn-danger">Delete Service</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- API Key Settings Modal -->
+  <dialog id="apikey-dialog" class="pg-dialog pg-dialog-sm" closedby="any" aria-labelledby="apikey-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <span class="dialog-kicker">OPERATOR AUTHENTICATION</span>
+        <h1 id="apikey-dialog-title" class="dialog-title">API Key Configuration</h1>
+      </div>
+      <button type="button" id="btn-apikey-x" class="btn btn-icon" aria-label="Close dialog">
+        <svg width="14" height="14" aria-hidden="true"><use href="#icon-close"></use></svg>
+      </button>
+    </div>
+    <form id="apikey-form" class="dialog-body" novalidate>
+      <p class="dialog-copy">Sent as the <code>X-API-Key</code> request header for REST API calls and the live SSE stream. Stored strictly in browser <code>sessionStorage</code> for this tab session only.</p>
+      <div id="apikey-status-note" class="code-well mono-num">Status: No API key configured</div>
+      <div class="form-field">
+        <label for="field-apikey">X-API-Key Value</label>
+        <input type="password" id="field-apikey" name="apiKey" autocomplete="off" spellcheck="false" placeholder="Enter operator API key" class="mono-input" autofocus>
+      </div>
+      <div class="dialog-foot dialog-foot-spread">
+        <button type="button" id="btn-apikey-clear" class="btn btn-utility">Clear Key</button>
+        <div class="dialog-foot-right">
+          <button type="button" id="btn-apikey-cancel" class="btn btn-utility">Cancel</button>
+          <button type="submit" id="btn-apikey-save" class="btn btn-primary">Save to Session</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Notification Outbox Detail Modal -->
+  <dialog id="notification-dialog" class="pg-dialog pg-dialog-lg" closedby="any" aria-labelledby="notification-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <span class="dialog-kicker">OUTBOX DELIVERY AUDIT</span>
+        <h1 id="notification-dialog-title" class="dialog-title">Notification Delivery Timeline</h1>
+        <div id="notification-dialog-subtitle" class="dialog-subtitle mono-num"></div>
+      </div>
+      <button type="button" id="btn-notification-x" class="btn btn-icon" aria-label="Close dialog">
+        <svg width="14" height="14" aria-hidden="true"><use href="#icon-close"></use></svg>
+      </button>
+    </div>
+    <div class="dialog-body">
+      <div id="notification-detail-error" class="form-alert" role="alert" hidden></div>
+      <div id="notification-detail-meta" class="detail-meta-grid"></div>
+      <div class="subpanel-header subpanel-header-plain">
+        <h2 class="subpanel-title">DELIVERY ATTEMPTS</h2>
+      </div>
+      <div id="notification-attempts-list" class="attempt-timeline"></div>
+      <div id="notification-attempts-empty" class="inline-empty" hidden>No delivery attempts recorded yet.</div>
+      <div class="dialog-foot dialog-foot-spread">
+        <button type="button" id="btn-notification-replay" class="btn btn-primary" hidden>
+          <svg width="13" height="13" aria-hidden="true"><use href="#icon-replay"></use></svg>
+          <span>Replay Dead-Letter</span>
+        </button>
+        <button type="button" id="btn-notification-close" class="btn btn-utility">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Toast Live Region -->
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+</body>
+</html>
