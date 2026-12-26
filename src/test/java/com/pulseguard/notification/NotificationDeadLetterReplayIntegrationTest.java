@@ -35,6 +35,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -209,7 +210,7 @@ class NotificationDeadLetterReplayIntegrationTest {
         assertThat(notFoundResp.getBody().status()).isEqualTo(404);
 
         // 409 Conflict for PROCESSING row
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         NotificationOutbox processing = outboxRepository.save(new NotificationOutbox(
                 UUID.randomUUID(),
                 NotificationChannelType.WEBHOOK,
@@ -219,10 +220,13 @@ class NotificationDeadLetterReplayIntegrationTest {
                 "{\"event\":\"processing\"}",
                 now
         ));
-        new TransactionTemplate(transactionManager).executeWithoutResult(status -> outboxRepository.claim(
-                processing.getId(), "lease-1", now.plusSeconds(120), now,
-                OutboxStatus.PENDING, OutboxStatus.PROCESSING
-        ));
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            int claimed = outboxRepository.claim(
+                    processing.getId(), "lease-1", now.plusSeconds(120), now,
+                    OutboxStatus.PENDING, OutboxStatus.PROCESSING
+            );
+            assertThat(claimed).isEqualTo(1);
+        });
 
         ResponseEntity<ErrorResponse> conflictProcessing = restTemplate.postForEntity(
                 "/api/v1/notifications/" + processing.getId() + "/retry",

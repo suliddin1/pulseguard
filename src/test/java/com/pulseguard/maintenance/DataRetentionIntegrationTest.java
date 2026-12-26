@@ -28,6 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -79,7 +80,7 @@ class DataRetentionIntegrationTest {
     @Test
     @DisplayName("Purges expired health_checks and DELIVERED outbox rows (cascading attempts) while preserving recent and non-DELIVERED rows")
     void purgesOnlyExpiredHealthChecksAndDeliveredOutboxRows() {
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
 
         MonitoredService service = serviceRepository.save(new MonitoredService(
                 "Retention Test Service",
@@ -178,20 +179,23 @@ class DataRetentionIntegrationTest {
 
         transactionTemplate.executeWithoutResult(status -> {
             String token = UUID.randomUUID().toString();
-            outboxRepository.claim(
+            int claimed = outboxRepository.claim(
                     created.getId(), token, timestamp.plusSeconds(120), timestamp,
                     OutboxStatus.PENDING, OutboxStatus.PROCESSING
             );
+            assertThat(claimed).isEqualTo(1);
             if (targetStatus == OutboxStatus.DELIVERED) {
-                outboxRepository.completeDelivered(
+                int completed = outboxRepository.completeDelivered(
                         created.getId(), token, timestamp, 200,
                         OutboxStatus.DELIVERED, OutboxStatus.PROCESSING
                 );
+                assertThat(completed).isEqualTo(1);
             } else if (targetStatus == OutboxStatus.DEAD) {
-                outboxRepository.completeDead(
+                int completed = outboxRepository.completeDead(
                         created.getId(), token, timestamp, "permanent_failure", 400,
                         OutboxStatus.DEAD, OutboxStatus.PROCESSING
                 );
+                assertThat(completed).isEqualTo(1);
             }
         });
 

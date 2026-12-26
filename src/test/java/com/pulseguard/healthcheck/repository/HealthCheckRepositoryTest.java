@@ -160,10 +160,11 @@ class HealthCheckRepositoryTest {
         );
         entityManager.persist(service);
 
-        HealthCheck older = new HealthCheck(service, 100L, 200, HealthCheckResult.SUCCESS, null);
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        HealthCheck older = new HealthCheck(service, now.minusSeconds(10), 100L, 200, HealthCheckResult.SUCCESS, null);
         entityManager.persist(older);
 
-        HealthCheck newer = new HealthCheck(service, 120L, 200, HealthCheckResult.SUCCESS, null);
+        HealthCheck newer = new HealthCheck(service, now, 120L, 200, HealthCheckResult.SUCCESS, null);
         entityManager.persistAndFlush(newer);
 
         Optional<HealthCheck> latest = healthCheckRepository.findTopByServiceIdOrderByCheckedAtDesc(service.getId());

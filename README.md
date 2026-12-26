@@ -6,68 +6,84 @@
 [![Flyway](https://img.shields.io/badge/Flyway-Database_Migrations-CC0202?style=for-the-badge&logo=flyway&logoColor=white)](https://flywaydb.org/)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
 
-**PulseGuard** is a developer-focused, production-grade system health and service monitoring platform. It provides automated monitoring of distributed services, tracks health checks, analyzes availability and response times, detects abnormal behaviors, and manages incidents throughout their lifecycle.
+**PulseGuard** is a developer-focused, production-grade system health and service monitoring platform. It monitors HTTP/HTTPS services on per-service schedules, records response-time telemetry, computes SLA uptime and latency percentiles, detects outages and statistical anomalies, dispatches signed webhook and Slack alerts through a transactional outbox, streams live events over SSE, and serves a built-in operational web console.
 
-Built as a production-quality backend system, PulseGuard emphasizes clean layered architecture, strict encapsulation, type-safe API contracts, database migration discipline, and automated testing.
+Built as a production-quality backend system, PulseGuard emphasizes clean layered architecture, strict DTO encapsulation, Flyway migration discipline, fail-fast security defaults, and automated verification.
 
 ---
 
 ## Architecture Overview
 
-PulseGuard follows a clean layered architecture with clear separation of concerns:
+PulseGuard follows a layered architecture with strict separation between transport, domain logic, persistence, and background workers:
 
 ```
-[ HTTP Requests ]
-       │
-       ▼
-┌───────────────────────────────────────────────┐
-│              Presentation Layer               │
-│  - REST Controllers (ServiceController)       │
-│  - Bean Validation & Content Negotiation     │
-│  - Global Exception Handling (RFC 7807)       │
-└──────────────────────┬────────────────────────┘
-                       │ DTOs (Request / Response)
-                       ▼
-┌───────────────────────────────────────────────┐
-│                Business Layer                 │
-│  - ServiceManagementService                   │
-│  - Transaction Management (@Transactional)    │
-│  - Business Invariants & Lifecycle Rules      │
-└──────────────────────┬────────────────────────┘
-                       │ Domain Entities
-                       ▼
-┌───────────────────────────────────────────────┐
-│               Persistence Layer               │
-│  - Spring Data JPA (ServiceRepository)        │
-│  - Auditing & Optimistic Locking              │
-│  - Flyway Versioned Migrations                │
-└──────────────────────┬────────────────────────┘
-                       │ SQL
-                       ▼
-┌───────────────────────────────────────────────┐
-│             PostgreSQL 16 Database            │
-│  - B-tree Indexes, Foreign Keys, Constraints  │
-└───────────────────────────────────────────────┘
+   [ Web Console (/) ]    [ REST / SSE Clients ]    [ Prometheus / OpenAPI ]
+            │                       │                          │
+            └───────────────────────┼──────────────────────────┘
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                   HTTP Security & Observability Edge                       │
+│  - ApiKeyAuthFilter (optional X-API-Key / Bearer auth, constant-time)      │
+│  - SecurityHeadersFilter (strict CSP, X-Content-Type-Options, DENY frame)  │
+│  - CorsConfig (opt-in origin allowlist)                                    │
+│  - OpenAPI 3 / Swagger UI (/swagger-ui.html) & /actuator/prometheus        │
+└───────────────────────────────────┬────────────────────────────────────────┘
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                            Presentation Layer                              │
+│  - ServiceController, HealthCheckController, IncidentController            │
+│  - AnalyticsController (/api/v1/analytics/overview, .../analytics)         │
+│  - NotificationController (audit + POST /{id}/retry dead-letter replay)    │
+│  - RealtimeStreamController (GET /api/v1/stream/events SSE)                │
+│  - Static Dashboard Assets (/, /index.html, /styles.css, /app.js)          │
+│  - GlobalExceptionHandler (standardized ErrorResponse + 409 state errors)  │
+└───────────────────────────────────┬────────────────────────────────────────┘
+                                    │ Java 21 Record DTOs
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                   Domain Services & Background Engines                     │
+│  - ServiceManagementService & HealthCheckExecutionService                  │
+│  - HealthCheckScheduler (bounded ThreadPoolTaskExecutor, overlap guard)    │
+│  - IncidentDetectionService & AnomalyDetectionService (p95/p99, streaks)   │
+│  - AnalyticsService (SLA uptime, percentiles, merged downtime, buckets)    │
+│  - NotificationDispatcher (transactional outbox, CAS leases, backoff)      │
+│  - SseEventStreamService (post-commit fan-out, subscriber cap, heartbeat)  │
+│  - DataRetentionService (bounded batched purge of expired rows)            │
+└───────────────────────────────────┬────────────────────────────────────────┘
+                                    │ JPA Entities & Bounded JPQL Queries
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                            Persistence Layer                               │
+│  - Spring Data JPA Repositories + EntityManager Analytics/Purge Repos      │
+│  - Pessimistic Row Locking & Partial Unique Open-Incident Constraint       │
+│  - Flyway Versioned Migrations (V1–V5) with Hibernate ddl-auto=validate    │
+└───────────────────────────────────┬────────────────────────────────────────┘
+                                    │ SQL
+                                    ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                           PostgreSQL 16 Database                           │
+│  - B-tree Indexes, Foreign Keys, CHECK Constraints, Cascade Cleanup        │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Key Engineering Decisions
 
 1. **Domain vs. API Separation**:
-   - JPA entities (`MonitoredService`) are strictly encapsulated within the persistence/service layer and are never directly exposed via controllers.
-   - Immutable Java 21 `record` DTOs (`CreateServiceRequest`, `UpdateServiceRequest`, `ServiceResponse`) define explicit, versioned API contracts.
+   - JPA entities (`MonitoredService`, `HealthCheck`, `Incident`, `NotificationOutbox`) stay inside the persistence and service layers and are never serialized directly by controllers.
+   - Immutable Java 21 `record` DTOs (`ServiceResponse`, `FleetOverviewResponse`, `ServiceAnalyticsResponse`, `NotificationResponse`, etc.) define explicit versioned API contracts.
 
 2. **Database Migration Governance**:
    - Schema creation and modifications are governed exclusively via version-controlled Flyway migrations (`db/migration/V*`).
-   - Hibernate's `ddl-auto` is strictly set to `validate` in production, eliminating uncontrolled runtime schema drift.
-   - Comprehensive B-tree indexes are applied on high-cardinality and filterable columns (`status`, `enabled`, `created_at`).
+   - Hibernate's `ddl-auto` is set to `validate` in production and tests, preventing runtime schema drift.
+   - B-tree indexes cover high-cardinality and filterable columns (`status`, `enabled`, `created_at`, `(service_id, checked_at DESC)`).
 
 3. **Consistent Error Model**:
-   - Centralized `@RestControllerAdvice` (`GlobalExceptionHandler`) intercepts domain exceptions, validation violations, and unexpected runtime faults.
-   - Standardized `ErrorResponse` guarantees consistent payload structures, UTC timestamps, and field-level validation breakdowns.
+   - Centralized `@RestControllerAdvice` (`GlobalExceptionHandler`) maps domain exceptions (`400`, `404`, `409` including invalid state transitions), validation failures, and runtime errors into a single `ErrorResponse` payload with UTC timestamps and field-level details.
 
-4. **Reliable Concurrency & Time Handling**:
-   - All timestamps (`createdAt`, `updatedAt`) use `java.time.Instant` representing UTC points in time.
-   - Spring Data JPA auditing automatically tracks entity lifecycles.
+4. **Reliable Concurrency, Security & Time Handling**:
+   - All timestamps (`createdAt`, `updatedAt`, `checkedAt`, `startedAt`) use `java.time.Instant` in UTC.
+   - Real-time SSE events are published only after database transactions commit, and all fan-out I/O runs on a dedicated bounded broadcaster thread so slow clients never stall health probes.
+   - Production API key auth, strict HTTP security headers, SSRF network guards, and bounded retention purges default safely and fail fast on misconfiguration.
 
 ---
 
@@ -76,15 +92,17 @@ PulseGuard follows a clean layered architecture with clear separation of concern
 | Component | Technology | Version | Description |
 |-----------|------------|---------|-------------|
 | Language | Java | 21+ | Modern LTS Java runtime |
-| Framework | Spring Boot | 3.3.5 | Production web framework |
-| Persistence | Spring Data JPA / Hibernate | 6.5+ | Object-relational mapping |
-| Database | PostgreSQL | 16 | Primary relational datastore |
-| Migrations | Flyway | 10.10+ | Schema versioning and evolution |
+| Framework | Spring Boot | 3.3.5 | Web, scheduling, configuration, and actuator runtime |
+| Persistence | Spring Data JPA / Hibernate | 6.5+ | Object-relational mapping and EntityManager queries |
+| Database | PostgreSQL | 16 | Primary relational datastore (H2 PostgreSQL mode in tests) |
+| Migrations | Flyway | 10.10+ | Schema versioning and evolution (`V1`–`V5`) |
 | Validation | Jakarta Bean Validation | 3.0+ | Declarative input validation |
-| Observability | Spring Boot Actuator | 3.3.5 | Health checks, metrics, and diagnostics |
-| Testing | JUnit 5, Mockito, MockMvc | 5.10+ | Unit and slice testing |
-| Integration | Testcontainers | 1.20+ | Real containerized PostgreSQL testing |
-| Containers | Docker / Docker Compose | Compose v2 | Local infrastructure orchestration |
+| API Documentation | Springdoc OpenAPI / Swagger UI | 2.6.0 | Interactive OpenAPI 3 docs (`/swagger-ui.html`, `/v3/api-docs`) |
+| Observability | Spring Boot Actuator + Micrometer Prometheus | 3.3.5 | Health endpoints, custom metrics, `/actuator/prometheus` |
+| Web Console | Vanilla HTML/CSS/JS + SVG | — | Zero-build operational dashboard served at `/` under strict CSP |
+| Testing | JUnit 5, Mockito, MockMvc | 5.10+ | Unit, slice, and full-platform integration testing |
+| Integration | Testcontainers | 1.20.2 | Real containerized PostgreSQL testing |
+| Containers & CI | Docker, Docker Compose v2, GitHub Actions | — | Multi-stage JRE 21 container, full-stack Compose profile, Java 21 CI |
 
 ---
 
@@ -235,11 +253,11 @@ ALTER TABLE notification_outbox ADD CONSTRAINT chk_notification_outbox_event_typ
 PulseGuard features an HTTP health probing mechanism built on modern Java 21 standard library capabilities (`java.net.http.HttpClient`):
 
 ### 1. Probe Lifecycle
-1. **Validation & Resolution**: Resolves target service URL, verifies the service is enabled, and enforces configured per-service timeout limits.
-2. **Probing**: Dispatches non-blocking HTTP GET requests using `HttpResponse.BodyHandlers.discarding()`, preventing heap memory allocation from large remote response payloads.
+1. **Validation & Resolution**: Resolves target service URL, verifies the service is enabled, enforces configured per-service timeout limits, and (when `pulseguard.healthcheck.block-private-networks=true`) validates the target URI and resolved IPs against `DestinationPolicy` to block SSRF probes to private/loopback/metadata networks.
+2. **Probing**: Dispatches non-blocking HTTP GET requests without following redirects using `HttpResponse.BodyHandlers.discarding()`, preventing heap memory allocation from large remote response payloads.
 3. **High-Precision Timing**: Measures execution latency at millisecond precision using `System.nanoTime()`.
-4. **Fault Tolerance**: Isolates external service failures (DNS errors, connection refusals, timeouts, HTTP 5xx). External service failures never crash the monitoring engine.
-5. **Atomic State Transition**: Persists the check execution record and transitions the service's health status in a single transaction.
+4. **Fault Tolerance**: Isolates external service failures (DNS errors, connection refusals, timeouts, HTTP 5xx, SSRF policy blocks). External service failures never crash the monitoring engine, and error details are scrubbed via `Redactor`.
+5. **Atomic State Transition**: Persists the check execution record and transitions the service's health status in a single transaction, then publishes a post-commit `health_check` event to live SSE subscribers.
 
 ### 2. Check Result States
 * **`SUCCESS`**: The target endpoint responded with an HTTP `2xx` status code within the configured timeout.
@@ -555,6 +573,37 @@ Thread-safe counters and Micrometer metrics track incident activity:
 
 ---
 
+### SLA, Uptime Analytics & Time-Series (`/api/v1/analytics`)
+
+#### 13. Fleet Overview Summary
+* **Endpoint**: `GET /api/v1/analytics/overview`
+* **Status**: `200 OK`
+
+Returns fleet-wide counts of monitored services by status/enabled state, open and recently resolved incidents, notification outbox queue depths, and 24-hour check totals with global uptime percentage (nullable when no checks ran in the last 24h).
+
+#### 14. Service SLA Analytics & Time-Series
+* **Endpoint**: `GET /api/v1/services/{serviceId}/analytics`
+* **Query Parameters**:
+  * `window` (optional, string, default `24h`): Shorthand (`1h`, `6h`, `24h`, `7d`, `30d`) or ISO-8601 duration (e.g., `PT6H`). Maximum span is 90 days; invalid or non-positive values return `400 Bad Request`.
+  * `from` / `to` (optional, ISO-8601 `Instant`): Explicit time bounds overriding `window` (requires `from < to`, max 90-day span).
+  * `buckets` (optional, int, default `24`): Number of time-series buckets (`1..96`).
+* **Status**: `200 OK` (or `404 Not Found` if `serviceId` does not exist, `400 Bad Request` on invalid parameters)
+
+Returns window uptime %, error rate, latency percentiles (`minMs`, `avgMs`, `p50Ms`, `p95Ms`, `p99Ms`, `maxMs`), incident metrics (`totalInWindow`, `openCount`, `resolvedInWindow`, `mttrSeconds`, non-overlapping clamped `totalDowntimeSeconds`), and the bucketed `series` array.
+
+---
+
+### Real-Time SSE Event Stream (`/api/v1/stream/events`)
+
+#### 15. Subscribe to Live Operational Events
+* **Endpoint**: `GET /api/v1/stream/events`
+* **Produces**: `text/event-stream` (`Cache-Control: no-cache`, `X-Accel-Buffering: no`)
+* **Status**: `200 OK` (or `503 Service Unavailable` with JSON `ErrorResponse` when `pulseguard.realtime.max-subscribers` is reached)
+
+Emits `connected` immediately on subscription, followed by post-commit `health_check` and `incident` (`OPENED`, `OCCURRENCE`, `ESCALATED`, `RESOLVED`) JSON frames plus periodic `heartbeat` keep-alive frames.
+
+---
+
 ## Error Handling
 
 All error responses adhere to a consistent structure:
@@ -578,27 +627,29 @@ All error responses adhere to a consistent structure:
 
 ---
 
-## Local Development & Setup
+## Local Development & Deployment
 
 ### Prerequisites
 
 * Java 21 or higher installed (`java -version`)
-* Docker & Docker Compose (optional for standalone mode, recommended for PostgreSQL)
+* Docker & Docker Compose v2 (recommended for PostgreSQL or full containerized stack)
 
-### 1. Start PostgreSQL with Docker Compose
+### Option A — Local Development (PostgreSQL in Docker + Local JVM)
+
+#### 1. Start PostgreSQL with Docker Compose
 
 ```bash
 docker compose up -d
 ```
 
-### 2. Configure Environment Variables
+#### 2. Configure Environment Variables
 
-Copy `.env.example` to `.env` or set environment variables:
+Copy `.env.example` to `.env` and adjust values as needed (never commit `.env`):
 ```bash
 cp .env.example .env
 ```
 
-### 3. Build & Run Application
+#### 3. Build & Run Application
 
 Using Maven wrapper:
 ```bash
@@ -609,32 +660,56 @@ Using Maven wrapper:
 .\mvnw.cmd clean spring-boot:run
 ```
 
-Once started, the application will be accessible at:
-- Service API: `http://localhost:8080/api/v1/services`
+### Option B — Full Containerized Stack (`Dockerfile` + Compose `full` Profile)
+
+PulseGuard includes a multi-stage `Dockerfile` (`eclipse-temurin:21-jdk-alpine` builder -> non-root `eclipse-temurin:21-jre-alpine` runtime with `-XX:MaxRAMPercentage=75.0` and a BusyBox `wget` healthcheck) and a Compose `full` profile that builds and starts the application once PostgreSQL passes `pg_isready`:
+
+```bash
+docker compose --profile full up -d --build
+```
+
+### Accessible Endpoints
+
+Once started, PulseGuard exposes:
+- Operational Web Dashboard: `http://localhost:8080/`
+- Service Management API: `http://localhost:8080/api/v1/services`
+- Fleet Analytics Overview: `http://localhost:8080/api/v1/analytics/overview`
+- Live SSE Event Stream: `http://localhost:8080/api/v1/stream/events`
+- Interactive Swagger UI: `http://localhost:8080/swagger-ui.html`
+- OpenAPI 3 JSON Spec: `http://localhost:8080/v3/api-docs`
 - Actuator Health: `http://localhost:8080/actuator/health`
+- Prometheus Scrape Endpoint: `http://localhost:8080/actuator/prometheus`
+
+### Continuous Integration (GitHub Actions)
+
+`.github/workflows/ci.yml` runs `./mvnw -B clean test` on `ubuntu-latest` with Temurin JDK 21 and Maven dependency caching on every push and pull request targeting `main`.
 
 ---
 
 ## Running Automated Tests
 
-PulseGuard features a multi-tiered test suite covering unit, slice, and integration tests:
+PulseGuard includes a multi-tiered test suite covering unit, slice, and end-to-end integration tests:
 
 ```bash
-# Run all tests
-.\mvnw.cmd test
+# Run the full test suite (H2 PostgreSQL mode + embedded JDK HttpServer)
+.\mvnw.cmd clean test
+
+# Build the executable Spring Boot JAR
+.\mvnw.cmd -B package -DskipTests
 ```
 
+* **Full-Platform End-to-End Integration** (`FullPlatformIntegrationTest`): Verifies service registration, real HTTP probing against a local JDK `HttpServer`, fleet and service analytics accuracy, dashboard HTML delivery with strict CSP and `X-Content-Type-Options: nosniff`, OpenAPI 3 endpoint documentation, `/actuator/prometheus` exposition with `pulseguard_` metrics, and SSE `text/event-stream` streaming in one unified Spring context.
 * **Domain Unit Tests** (`MonitoredServiceTest`, `HealthCheckTest`, `IncidentTest`): Validates entity lifecycle, state mutations, clamping, and invariant enforcement.
-* **Prober Unit Tests** (`JavaHttpHealthProberTest`): Validates HTTP probing, latency measurement, timeout handling, and connection error handling using an embedded JDK `HttpServer`.
-* **Scheduler Unit Tests** (`DueCheckEvaluatorTest`, `HealthCheckSchedulerTest`): Validates dynamic due evaluation across unverified/verified services, time interval boundaries, overlap protection, and executor capacity rejection.
-* **Scheduler Concurrency & Lifecycle Tests** (`SchedulerConcurrencyTest`, `SchedulerLifecycleIntegrationTest`): Tests parallel multi-service execution, slow-service non-blocking guarantees via synchronization latches, and Spring Boot application lifecycle startup/shutdown.
-* **Incident Detection & Recovery Tests** (`IncidentDetectionServiceTest`): Tests threshold-based incident creation, occurrence counter updates on repeated failures, streak resets on intermediate successes, automatic recovery resolution, and exception isolation.
-* **Incident Concurrency & Lifecycle Tests** (`IncidentConcurrencyTest`, `IncidentLifecycleIntegrationTest`): Tests concurrent health checks preventing duplicate open incidents via pessimistic locking and database constraints, and end-to-end failure -> incident -> recovery -> API query.
-* **Notification Dispatcher & Security Tests** (`NotificationOutboxRepositoryTest`, `OutboxDispatcherServiceTest`, `SafeSocketHttpClientTest`, `SlackNotificationChannelTest`, `WebhookNotificationChannelTest`, `RateLimiterRegistryTest`, `NotificationDeliveryIntegrationTest`, `NotificationControllerTest`): Validates transactional outbox claiming, lease expiration, exponential backoff, SSRF IP blocking and DNS rebinding protection, HMAC SHA-256 signatures, Slack block payloads, token-bucket rate limiting, and notification audit APIs.
-* **Statistical Anomaly Detection & Escalation Tests** (`PercentileCalculatorTest`, `RollingStatisticsCalculatorTest`, `IncidentSeverityEscalationTest`, `AnomalyDetectionServiceTest`, `AnomalyDetectionIntegrationTest`): Validates deterministic linear interpolation percentiles ($p95$, $p99$), rolling error rates, strict baseline isolation, anti-flapping breach and recovery streaks, monotonic severity escalation (`WARNING` -> `CRITICAL`), and `INCIDENT_ESCALATED` transactional outbox integration.
-* **Service Layer Unit Tests** (`ServiceManagementServiceTest`, `HealthCheckExecutionServiceTest`): Tests business logic, unique constraints, health check execution, and repository interactions using Mockito.
-* **Controller Slice Tests** (`ServiceControllerTest`, `HealthCheckControllerTest`, `IncidentControllerTest`, `NotificationControllerTest`): Validates HTTP contracts, Bean Validation rules, query filters, JSON serialization, and RFC 7807 error mappings using `MockMvc`.
-* **Repository Slice Tests** (`ServiceRepositoryTest`, `HealthCheckRepositoryTest`, `IncidentRepositoryTest`, `NotificationOutboxRepositoryTest`): Tests JPA mappings, Flyway migrations (`V1`-`V5`), historical ordering, dynamic criteria specifications, group aggregation queries, and cascade deletes with `@DataJpaTest`.
+* **Prober & SSRF Guard Tests** (`JavaHttpHealthProberTest`, `JavaHttpHealthProberSsrfGuardTest`): Validates HTTP probing, latency measurement, timeout handling, connection error handling, and optional `block-private-networks` SSRF blocking with redacted diagnostics.
+* **Scheduler Unit, Concurrency & Lifecycle Tests** (`DueCheckEvaluatorTest`, `HealthCheckSchedulerTest`, `SchedulerConcurrencyTest`, `SchedulerLifecycleIntegrationTest`): Validates dynamic due evaluation, time interval boundaries, overlap protection, executor backpressure, slow-service isolation, and graceful shutdown.
+* **Incident Detection, Recovery & Concurrency Tests** (`IncidentDetectionServiceTest`, `IncidentConcurrencyTest`, `IncidentLifecycleIntegrationTest`): Tests threshold-based incident creation, occurrence counting, streak resets, automatic recovery, pessimistic locking, and database partial unique constraint enforcement.
+* **Statistical Anomaly Detection & Escalation Tests** (`PercentileCalculatorTest`, `RollingStatisticsCalculatorTest`, `IncidentSeverityEscalationTest`, `AnomalyDetectionServiceTest`, `AnomalyDetectionIntegrationTest`): Validates deterministic linear interpolation percentiles ($p95$, $p99$), rolling error rates, isolated baseline windows, anti-flapping streaks, monotonic severity escalation (`WARNING` -> `CRITICAL`), and `INCIDENT_ESCALATED` outbox enqueueing.
+* **SLA & Uptime Analytics Tests** (`AnalyticsWindowParserTest`, `DowntimeCalculatorTest`, `AnalyticsServiceTest`, `AnalyticsQueryRepositoryTest`, `AnalyticsControllerTest`, `AnalyticsIntegrationTest`): Validates shorthand and ISO-8601 window parsing, 90-day caps, overlapping incident downtime interval merging, MTTR, percentile aggregation, 1..96 bucketing, and fleet overview counts.
+* **Notification Dispatcher, Replay & Security Tests** (`NotificationOutboxRepositoryTest`, `NotificationDispatcherTest`, `SafeSocketHttpClientTest`, `SlackNotificationChannelTest`, `WebhookNotificationChannelTest`, `ChannelRateLimiterTest`, `NotificationLifecycleIntegrationTest`, `NotificationDeadLetterReplayIntegrationTest`, `NotificationReplayControllerTest`, `NotificationControllerTest`): Validates transactional outbox claiming, lease expiration, exponential backoff, SSRF/DNS-rebinding defense, HMAC SHA-256 signatures, rate limiting, audit APIs, and atomic `DEAD -> PENDING` replay (`409 Conflict` on non-`DEAD` states).
+* **Real-Time SSE Event Stream Tests** (`SseEventStreamServiceTest`, `RealtimeEventPublishingUnitTest`, `RealtimeStreamControllerTest`, `RealtimeEventStreamIntegrationTest`): Validates `connected`, `health_check`, `incident`, and `heartbeat` SSE delivery, post-commit publishing, subscriber capacity limits (`503`), disconnect cleanup, and graceful shutdown.
+* **Data Retention Housekeeping Tests** (`DataRetentionServiceUnitTest`, `DataRetentionIntegrationTest`): Validates bounded batched purging of expired `health_checks` and `DELIVERED` outbox rows (cascading delivery attempts) while preserving recent and `PENDING`/`PROCESSING`/`DEAD` records.
+* **API Security, Headers, OpenAPI, Prometheus & Dashboard Asset Tests** (`SecurityPropertiesTest`, `ApiKeyAuthFilterTest`, `SecurityHeadersFilterTest`, `SecurityDisabledIntegrationTest`, `SecurityEnabledIntegrationTest`, `DashboardStaticAssetsTest`): Validates fail-fast key validation, constant-time header authentication, path-normalization hardening, strict CSP and Swagger UI exception, CORS opt-in, OpenAPI security schemes, Prometheus scraping, and CSP-safe static dashboard assets.
+* **Service, Controller & Repository Slice Tests** (`ServiceManagementServiceTest`, `HealthCheckExecutionServiceTest`, `ServiceControllerTest`, `HealthCheckControllerTest`, `IncidentControllerTest`, `ServiceRepositoryTest`, `HealthCheckRepositoryTest`, `IncidentRepositoryTest`): Validates business logic, Bean Validation, pagination/sorting, Flyway migrations (`V1`–`V5`), and cascade deletes.
 * **PostgreSQL Testcontainers** (`PulseGuardPostgresTestcontainersIntegrationTest`): Runs end-to-end against real PostgreSQL when a Docker daemon is available.
 
 ---
@@ -765,97 +840,6 @@ boolean valid = MessageDigest.isEqual(expected.getBytes(), signatureHeader.getBy
 
 ---
 
-## Database Schema
-
-Database migrations are managed via version-controlled Flyway scripts:
-
-### Phase 1 — Monitored Services (`V1__create_services_table.sql`)
-```sql
-CREATE TABLE IF NOT EXISTS services (
-    id UUID PRIMARY KEY,
-    name VARCHAR(100) NOT NULL,
-    description VARCHAR(500),
-    url VARCHAR(2048) NOT NULL,
-    check_interval_seconds INTEGER NOT NULL,
-    timeout_ms INTEGER NOT NULL,
-    status VARCHAR(30) NOT NULL,
-    enabled BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-```
-
-### Phase 2 — Health Checks (`V2__create_health_checks_table.sql`)
-```sql
-CREATE TABLE IF NOT EXISTS health_checks (
-    id UUID PRIMARY KEY,
-    service_id UUID NOT NULL REFERENCES services(id) ON DELETE CASCADE,
-    checked_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    result VARCHAR(30) NOT NULL,
-    http_status_code INTEGER,
-    response_time_ms BIGINT NOT NULL,
-    error_message VARCHAR(1000),
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-```
-
-### Phase 3 & 4 — Incidents (`V3__create_incidents_table.sql`)
-```sql
-CREATE TABLE IF NOT EXISTS incidents (
-    id UUID PRIMARY KEY,
-    service_id UUID NOT NULL REFERENCES services(id) ON DELETE CASCADE,
-    incident_type VARCHAR(50) NOT NULL,
-    severity VARCHAR(30) NOT NULL,
-    status VARCHAR(30) NOT NULL,
-    summary VARCHAR(255) NOT NULL,
-    details VARCHAR(2000),
-    started_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    last_occurrence_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    resolved_at TIMESTAMP WITH TIME ZONE,
-    occurrence_count BIGINT NOT NULL DEFAULT 1,
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-```
-
-### Phase 5 — Notification Outbox (`V4__create_notification_outbox.sql`)
-```sql
-CREATE TABLE IF NOT EXISTS notification_outbox (
-    id UUID PRIMARY KEY,
-    event_id UUID NOT NULL,
-    channel VARCHAR(30) NOT NULL,
-    event_type VARCHAR(40) NOT NULL,
-    incident_id UUID NOT NULL,
-    service_id UUID NOT NULL,
-    payload VARCHAR(4000) NOT NULL,
-    status VARCHAR(20) NOT NULL,
-    attempt_count INTEGER NOT NULL DEFAULT 0,
-    next_attempt_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    lease_token VARCHAR(64),
-    lease_expires_at TIMESTAMP WITH TIME ZONE,
-    last_error VARCHAR(1000),
-    last_http_status INTEGER,
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    delivered_at TIMESTAMP WITH TIME ZONE,
-    CONSTRAINT uk_notification_outbox_event_channel UNIQUE (event_id, channel)
-);
-
-CREATE TABLE IF NOT EXISTS notification_delivery_attempts (
-    id UUID PRIMARY KEY,
-    outbox_id UUID NOT NULL REFERENCES notification_outbox(id) ON DELETE CASCADE,
-    attempt_number INTEGER NOT NULL,
-    attempted_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    duration_ms BIGINT NOT NULL,
-    outcome VARCHAR(30) NOT NULL,
-    http_status INTEGER,
-    error_message VARCHAR(1000),
-    CONSTRAINT uk_notification_attempts_outbox_number UNIQUE (outbox_id, attempt_number)
-);
-```
-
----
-
 ## Notification Management API
 
 ### List Outbox Notifications
@@ -920,6 +904,14 @@ Response:
   ]
 }
 ```
+
+### Replay a Dead-Letter Notification
+`POST /api/v1/notifications/{id}/retry`
+
+Atomically resets a `DEAD` outbox row back to `PENDING` (`attemptCount = 0`, `nextAttemptAt = now`, clears `leaseToken`, `leaseExpiresAt`, `lastError`, and removes prior attempt rows so re-delivery starts cleanly at attempt `#1`).
+- Returns `200 OK` with the updated `NotificationResponse`.
+- Returns `404 Not Found` if `id` does not exist.
+- Returns `409 Conflict` (`InvalidStateTransitionException`) if the notification is in `PENDING`, `PROCESSING`, or `DELIVERED` status.
 
 ---
 
@@ -1059,23 +1051,91 @@ Low-cardinality Micrometer counters exposed via `/actuator/metrics`:
 
 ---
 
+## Phase 7 — Production Operations, Analytics, Live Stream, Dashboard & Security
+
+### 1. Operational Web Dashboard (`/`)
+PulseGuard ships an embedded, zero-build operational console served directly by Spring Boot from `src/main/resources/static/` (`index.html`, `styles.css`, `app.js`, `favicon.svg`):
+- **Fleet KPI Strip**: Displays global 24-hour uptime SLA, fleet status counts (`HEALTHY`, `DEGRADED`, `UNHEALTHY`, `UNKNOWN`), open critical/warning incidents, 24-hour probe volume, and pending/dead notification outbox totals.
+- **Service Registry**: Supports real-time search, status/enabled filtering, service registration and editing dialogs, enable/pause toggles, delete confirmation, and one-click manual probes.
+- **Service Telemetry Inspector**: Selecting any service loads `GET /api/v1/services/{serviceId}/analytics` across selectable windows (`1h`, `6h`, `24h`, `7d`, `30d`), showing SLA uptime, error rate, MTTR, merged downtime, latency percentiles (`min`, `avg`, `p50`, `p95`, `p99`, `max`), a 24-bucket SVG availability strip, a dual-series AVG/P95 SVG latency chart, and the latest 15 health checks.
+- **Operational Feed Rail**: Switches between active/historical **Incidents**, **Notification Outbox** (with delivery attempt inspection and **Dead-Letter Replay**), and the **Live SSE Stream** feed.
+- **Operator Authentication & Strict CSP**: Stores optional API keys strictly in tab-scoped `sessionStorage`, transmits them via the `X-API-Key` header on both REST and `fetch`-based SSE calls, and runs with zero inline scripts, inline styles, or `innerHTML`.
+
+### 2. SLA, Uptime Analytics & Time-Series Engine (`com.pulseguard.analytics`)
+- **Fleet Overview (`GET /api/v1/analytics/overview`)**: Aggregates service counts, incident counts, notification outbox counts, and rolling 24-hour check outcomes via bounded `EntityManager` JPQL queries compatible with PostgreSQL and H2.
+- **Per-Service Analytics (`GET /api/v1/services/{serviceId}/analytics`)**:
+  - Supports shorthand windows (`1h`, `6h`, `24h`, `7d`, `30d`), ISO-8601 durations (`PT6H`), or explicit `from`/`to` timestamps (capped at 90 days) and `1..96` time buckets.
+  - Reuses `PercentileCalculator` for linear-interpolation `p50`/`p95`/`p99` latencies over successful checks, bounded to at most 10,000 samples per query.
+  - Computes MTTR for incidents resolved inside the window and clamps/merges overlapping incident intervals so simultaneous outages never double-count downtime.
+
+### 3. Real-Time SSE Event Stream (`com.pulseguard.realtime`)
+- **`GET /api/v1/stream/events`** streams `text/event-stream` frames (`connected`, `health_check`, `incident`, `heartbeat`) with `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
+- Events are published via `TransactionSynchronizationManager.afterCommit` so subscribers never observe rolled-back state.
+- Fan-out executes on a bounded single-thread daemon executor (`pg-sse-broadcaster`) with automatic cleanup of disconnected emitters and graceful `@PreDestroy` closure.
+- Enforces `pulseguard.realtime.max-subscribers` (default `100`), returning `503 Service Unavailable` when full.
+- Exposes Micrometer metrics: `pulseguard.realtime.subscribers.active` (gauge), `pulseguard.realtime.events.emitted` (`type`), and `pulseguard.realtime.events.dropped` (`reason`).
+
+| Property | Environment Variable | Default | Description |
+|---|---|---|---|
+| `pulseguard.realtime.max-subscribers` | `PULSEGUARD_REALTIME_MAX_SUBSCRIBERS` | `100` | Maximum concurrent SSE subscribers |
+| `pulseguard.realtime.heartbeat-interval-ms` | — | `25000` | Interval between `heartbeat` keep-alive frames |
+| `pulseguard.realtime.event-queue-capacity` | — | `256` | Bounded broadcaster queue capacity |
+
+### 4. Optional Health Prober SSRF Protection
+- `JavaHttpHealthProber` supports an opt-in private-network guard via `pulseguard.healthcheck.block-private-networks` (env `PULSEGUARD_HEALTHCHECK_BLOCK_PRIVATE_NETWORKS`, default `false` so local and internal intranet targets remain reachable by default).
+- When set to `true`, every HTTP/HTTPS probe target is validated through `DestinationPolicy` before sending requests, blocking RFC1918, loopback, link-local, CGNAT, and cloud metadata IP ranges and returning a redacted `FAILURE` result.
+
+### 5. Bounded Data Retention Housekeeping (`com.pulseguard.maintenance`)
+- `DataRetentionService` runs on a configurable `@Scheduled` delay and purges expired `health_checks` and expired `DELIVERED` `notification_outbox` rows (child `notification_delivery_attempts` are removed by `ON DELETE CASCADE`).
+- `PENDING`, `PROCESSING`, and `DEAD` outbox rows are never purged.
+- Each batch executes inside its own `PROPAGATION_REQUIRES_NEW` transaction using portable JPQL ID selection + bulk `IN` delete so table locks stay short on both PostgreSQL and H2.
+- Records Micrometer counters `pulseguard.retention.purged.total` and `pulseguard.retention.errors.total` tagged by `entity`.
+
+| Property | Environment Variable | Default | Description |
+|---|---|---|---|
+| `pulseguard.retention.enabled` | `PULSEGUARD_RETENTION_ENABLED` | `true` | Enables scheduled retention housekeeping |
+| `pulseguard.retention.interval-ms` | `PULSEGUARD_RETENTION_INTERVAL_MS` | `3600000` | Delay between retention runs (ms) |
+| `pulseguard.retention.initial-delay-ms` | `PULSEGUARD_RETENTION_INITIAL_DELAY_MS` | `60000` | Startup delay before first run (ms) |
+| `pulseguard.retention.health-check-retention-days` | `PULSEGUARD_RETENTION_HEALTH_CHECK_DAYS` | `30` | Days to retain `health_checks` rows |
+| `pulseguard.retention.delivered-outbox-retention-days` | `PULSEGUARD_RETENTION_OUTBOX_DAYS` | `14` | Days to retain `DELIVERED` outbox rows |
+| `pulseguard.retention.batch-size` | `PULSEGUARD_RETENTION_BATCH_SIZE` | `500` | Maximum rows deleted per transaction batch |
+
+### 6. Production API Security, Strict Security Headers & CORS (`com.pulseguard.security`)
+- **API Key Authentication (`ApiKeyAuthFilter`)**: Disabled by default for local ease of use (`pulseguard.security.api-key.enabled=false`). When enabled, PulseGuard fails fast on startup if `pulseguard.security.api-key.value` is blank or shorter than 16 characters, protects `/api/v1/**` and `/actuator/**` (leaving `/actuator/health/**`, `/actuator/info`, dashboard static assets, `/swagger-ui/**`, and `/v3/api-docs/**` open), accepts credentials strictly via `X-API-Key` or `Authorization: Bearer <key>` headers, normalizes traversal/encoded paths, and verifies keys in constant time (`MessageDigest.isEqual`).
+- **Security Headers (`SecurityHeadersFilter`)**: Enabled by default (`pulseguard.security.headers.enabled=true`). Emits `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy: geolocation=(), microphone=(), camera=()`, and a strict `Content-Security-Policy` on all routes except Swagger UI (`/swagger-ui/**`).
+- **CORS (`CorsConfig`)**: Disabled by default (`pulseguard.security.cors.allowed-origins` empty). When origins are configured, applies an explicit allowlist to `/api/v1/**`.
+
+| Property | Environment Variable | Default | Description |
+|---|---|---|---|
+| `pulseguard.security.api-key.enabled` | `PULSEGUARD_SECURITY_API_KEY_ENABLED` | `false` | Require API key on protected API and actuator routes |
+| `pulseguard.security.api-key.value` | `PULSEGUARD_SECURITY_API_KEY` | empty | Operator API key (min 16 characters when enabled) |
+| `pulseguard.security.headers.enabled` | `PULSEGUARD_SECURITY_HEADERS_ENABLED` | `true` | Emit strict CSP and defensive HTTP headers |
+| `pulseguard.security.cors.allowed-origins` | `PULSEGUARD_SECURITY_CORS_ALLOWED_ORIGINS` | empty | Comma-separated CORS origin allowlist |
+
+### 7. Interactive OpenAPI / Swagger UI & Prometheus Observability
+- **OpenAPI 3**: Served at `/v3/api-docs` with Swagger UI at `/swagger-ui.html`, pre-registered with `ApiKeyAuth` (`X-API-Key` header) and `BearerAuth` security schemes in `OpenApiConfig`.
+- **Prometheus Scraping**: `micrometer-registry-prometheus` exposes `/actuator/prometheus` alongside `/actuator/health`, `/actuator/info`, and `/actuator/metrics`, publishing `pulseguard_*` scheduler, incident, anomaly, notification, realtime SSE, and retention metrics (protected by API key auth when enabled).
+
+---
+
 ## Known Limitations
 
-- **At-Least-Once Delivery & Duplicate Window**: If a destination accepts an alert but the connection terminates before the HTTP response code is read by PulseGuard, or if a slow delivery worker exceeds its lease duration, PulseGuard may redeliver the event. Consumers should use `Idempotency-Key` or `eventId` to achieve idempotency. Note that Slack Incoming Webhooks do not natively support idempotency keys.
-- **In-Memory Rate Limiting**: The token-bucket rate limiter runs in-memory per application instance. Across N horizontal instances, total dispatch rate is bounded by N times the configured per-instance limit.
-- **SSRF Restrictions on Health Prober**: While outbound notification webhooks are strictly guarded by `SafeSocketHttpClient` and SSRF CIDR policies, the monitored service health checker (`JavaHttpHealthProber`) currently probes arbitrary user-registered URLs without private-network restrictions to allow internal intranet monitoring.
-- **No Native Email or PagerDuty**: Email (SMTP/SES) and PagerDuty (Events API v2) can be cleanly plugged in via the `NotificationChannel` interface, but are not bundled by default to avoid heavy third-party SDK dependencies.
+- **At-Least-Once Delivery & Duplicate Window**: If a destination accepts an alert but the connection closes before PulseGuard reads the HTTP response, or if a slow worker exceeds its lease duration, PulseGuard may redeliver the event. Webhook receivers should deduplicate using `Idempotency-Key` or `eventId` (Slack Incoming Webhooks do not natively support idempotency keys).
+- **Single-Instance In-Memory Rate Limiting & SSE Fan-Out**: The notification token-bucket rate limiter and SSE subscriber registry run in-memory per application instance. Across `N` horizontal replicas, dispatch rate scales by `N` and SSE subscribers only receive events generated on the instance to which they are connected.
+- **Health Prober DNS Rebinding**: Enabling `pulseguard.healthcheck.block-private-networks=true` validates resolved IP addresses via `DestinationPolicy` prior to invoking Java's standard `HttpClient`. Unlike outbound notification delivery (`SafeSocketHttpClient`, which pins the validated IP directly at socket connect time), `java.net.http.HttpClient` performs its own DNS resolution at connect time; deploy an egress firewall when monitoring untrusted internet targets.
+- **No Native Email or PagerDuty**: Email (SMTP/SES) and PagerDuty (Events API v2) can be added via the `NotificationChannel` interface, but are not bundled by default.
 
 ---
 
 ## Roadmap
 
-* **Phase 1 (Completed)**: Core service registry foundation, PostgreSQL + Flyway persistence, layered architecture, DTO isolation, Bean Validation, Global Exception Handling, and comprehensive test suite.
-* **Phase 2 (Completed)**: Health Check Execution Engine with standard Java 21 `HttpClient`, latency measurement, status code capturing, manual check trigger (`POST /api/v1/services/{id}/checks`), historical checks pagination (`GET /api/v1/services/{id}/checks`), and Flyway `V2` migration.
-* **Phase 3 (Completed)**: Automated background scheduling engine with bounded `ThreadPoolTaskExecutor`, independent per-service check intervals, same-service overlap protection, failure isolation, graceful shutdown, and scheduler Micrometer metrics.
-* **Phase 4 (Completed)**: Incident Detection & Recovery Engine, deterministic consecutive-failure thresholds, automated recovery resolution, occurrence counters, pessimistic row locking and database partial unique constraint against concurrent duplicate incidents, incident history & filtering REST APIs (`/api/v1/incidents`), and Micrometer observability.
-* **Phase 5 (Completed)**: Alerting & Notification Dispatcher Engine, Transactional Outbox pattern, lease-based concurrent claiming, bounded exponential backoff with jitter, SSRF and DNS-rebinding defense via pinned-IP socket client, Generic Signed Webhook channel, Slack channel, token-bucket rate limiting, management audit APIs (`/api/v1/notifications`), and Micrometer observability.
-* **Phase 6 (Completed)**: Statistical Anomaly Detection & Adaptive Alerting — deterministic linear interpolation percentiles ($p95$, $p99$), isolated historical baseline window queries, error rate spike detection, anti-flapping streaks, monotonic severity escalation (`WARNING` -> `CRITICAL`), `INCIDENT_ESCALATED` outbox event generation, Flyway `V5` migration, and low-cardinality Micrometer metrics.
-* **Phase 7 (Proposed)**: Distributed Heartbeats & Multi-Region Health Coordination — active agent heartbeats, multi-region quorum-based health consensus, distributed probing across edge nodes, and synthetic transaction monitoring.
+* **Phase 1 (Completed)**: Core service registry foundation, PostgreSQL + Flyway persistence, layered architecture, DTO isolation, Bean Validation, Global Exception Handling, and automated test suite.
+* **Phase 2 (Completed)**: Health Check Execution Engine with Java 21 `HttpClient`, latency measurement, status code capture, manual check trigger (`POST /api/v1/services/{id}/checks`), historical check pagination (`GET /api/v1/services/{id}/checks`), and Flyway `V2` migration.
+* **Phase 3 (Completed)**: Automated background scheduling engine with bounded `ThreadPoolTaskExecutor`, independent per-service intervals, same-service overlap protection, failure isolation, graceful shutdown, and scheduler Micrometer metrics.
+* **Phase 4 (Completed)**: Incident Detection & Recovery Engine, consecutive-failure thresholds, automated recovery resolution, occurrence counters, pessimistic row locking, PostgreSQL partial unique open-incident constraint, incident REST APIs (`/api/v1/incidents`), and Micrometer observability.
+* **Phase 5 (Completed)**: Alerting & Notification Dispatcher Engine, Transactional Outbox pattern, lease-based concurrent claiming, exponential backoff with jitter, SSRF and DNS-rebinding defense via pinned-IP socket client, Signed Webhook channel, Slack channel, token-bucket rate limiting, management audit APIs (`/api/v1/notifications`), and Micrometer observability.
+* **Phase 6 (Completed)**: Statistical Anomaly Detection & Adaptive Alerting — deterministic linear interpolation percentiles ($p95$, $p99$), isolated historical baseline queries, error rate spike detection, anti-flapping streaks, monotonic severity escalation (`WARNING` -> `CRITICAL`), `INCIDENT_ESCALATED` outbox event generation, Flyway `V5` migration, and low-cardinality Micrometer metrics.
+* **Phase 7 (Completed)**: Production Platform Upgrade — Operational Web Dashboard (`/`), SLA/Uptime Analytics & Time-Series API (`/api/v1/analytics/overview`, `/api/v1/services/{serviceId}/analytics`), Real-Time SSE Event Stream (`/api/v1/stream/events`), Dead-Letter Notification Replay (`POST /api/v1/notifications/{id}/retry`), optional Health Prober SSRF Guard, Bounded Data Retention Housekeeping, API Key Authentication + Strict Security Headers/CSP + CORS, OpenAPI 3 / Swagger UI, Prometheus scraping (`/actuator/prometheus`), multi-stage Docker + Compose `full` profile, and GitHub Actions CI.
+* **Phase 8 (Proposed)**: Distributed Heartbeats & Multi-Region Health Coordination — cross-instance event bus (Redis/Postgres LISTEN), active agent heartbeats, multi-region quorum health consensus, and synthetic multi-step checks.
 
 
